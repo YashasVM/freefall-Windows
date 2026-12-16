@@ -16,7 +16,8 @@ permissions:
 
 concurrency:
   group: windows-port-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep long desktop builds and measured trials intact during frequent backups.
+  cancel-in-progress: false
 
 jobs:
   benchmark:
