@@ -16,13 +16,12 @@ Do not duplicate or interrupt healthy workers. Check worker completion via threa
 
 ## Verified progress
 
-- Public upstream baseline, port plan, offline benchmarks, developer scripts (`scripts/windows.ps1`), and isolated native CI workflow (`windows-port.yml`) pushed through `883a5f1`; GitHub Actions run `49698544011` succeeded.
-- Windows native cargo check passed; 68 Rust library tests passed.
-- Offline benchmark suite: nine tests and lint/format checks passed.
-- Local benchmark fixture (`benchmarks/fixture.html`, `benchmarks/test_fixture.cjs`, `benchmarks/README.md`) created and verified with headless Edge/Playwright (`PASS: six fixture tasks and two negative outcomes; no agent scores recorded.`).
-- Python 3.12 `.venv` installed with dev, voice and local-STT dependencies.
-- Local `.tools/dotnet`, `.tools/wix`, and `.scratch/packaging/python.tar.gz` staged; WiX syntax-only smoke build succeeded.
-- Full GUI integration, worker merges, real MSI build/install verification, native capture/input E2E and live benchmarks still require validation.
+- Public upstream baseline, port plan, offline benchmarks, developer scripts (`scripts/windows.ps1`), isolated native CI workflow (`windows-port.yml`), local benchmark fixture (`edfc6ee`, GitHub Actions run `49699465643` succeeded), hardened WiX 5 MSI packaging (`e6bd5f2`), and non-elevated MSI verifier (`22720c8`) pushed to `origin/main`.
+- Standalone Python (`cpython-3.12.16+20261215-x86_64-pc-windows-msvc-install_only.tar.gz`) verified with `pywin32==312` in both isolated (`-I -B`) and standard (`-B`) modes after `compileall` and folder relocation.
+- WiX 5 `Freefall.wxs` verified with `verify-msi.ps1` for both CLI (`Desktop=0`) and Desktop (`Desktop=1`, including WebView2 runtime launch condition, Start Menu shortcut, and fork-distinct `UpgradeCode`).
+- Local benchmark fixture (`benchmarks/fixture.html`, `benchmarks/test_fixture.cjs`, `benchmarks/README.md`) verified with headless Edge/Playwright (`PASS: six fixture tasks and two negative outcomes; no agent scores recorded.`).
+- Offline benchmark suite: 9 unit tests passed; MSI/release-files pytest suite: 20 tests passed; CI policy checks (`pins`, `leaks`, `conflicts`, `workflows`): all OK.
+- Full GUI integration, worker merges, real full-payload MSI build/install verification, native capture/input E2E and live benchmarks await completion of the three active workers (`codex-3`, `codex-4`, `codex-additional`).
 
 ## Continuity
 

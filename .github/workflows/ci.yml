@@ -291,9 +291,11 @@ jobs:
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
-      - name: Build the MSI
+      - name: Build and verify the MSI
         shell: pwsh
         env:
           PY_URL: ${{ vars.FREEFALL_PY_URL }}
           PY_SHA256: ${{ vars.FREEFALL_PY_SHA256 }}
-        run: clients/windows/packaging/build-msi.ps1 -PythonUrl "$env:PY_URL" -PythonSha256 "$env:PY_SHA256"
+        run: |
+          clients/windows/packaging/build-msi.ps1 -PythonUrl "$env:PY_URL" -PythonSha256 "$env:PY_SHA256"
+          clients/windows/packaging/verify-msi.ps1 -MsiPath "clients/windows/packaging/out/Freefall-Windows-0.2.0-x64.msi" -ExpectedVersion "0.2.0"
