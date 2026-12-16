@@ -47,6 +47,43 @@ pub(super) struct Panel {
     protected: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZAction {
+    None,
+    ShowOnly,
+    NoTopmost,
+    After { hwnd: isize, demote: bool },
+}
+
+/// Pure z-order decision: keep the panel immediately above `target` and
+/// strictly below any occluding window, never promoting a panel to topmost
+/// above a non-topmost target.
+fn z_order_plan(
+    target_topmost: bool,
+    prev: Option<(isize, bool)>,
+    panel: isize,
+    panel_topmost: bool,
+    panel_visible: bool,
+) -> ZAction {
+    match prev {
+        None => ZAction::NoTopmost,
+        Some((h, _)) if h == panel => {
+            if !target_topmost && panel_topmost {
+                ZAction::NoTopmost
+            } else if panel_visible {
+                ZAction::None
+            } else {
+                ZAction::ShowOnly
+            }
+        }
+        Some((_, true)) if !target_topmost => ZAction::NoTopmost,
+        Some((h, _)) => ZAction::After {
+            hwnd: h,
+            demote: !target_topmost && panel_topmost,
+        },
+    }
+}
+
 impl Panel {
     pub fn new(w: &Window) -> Result<Self, String> {
         static REGISTERED: OnceLock<bool> = OnceLock::new();
@@ -145,20 +182,37 @@ impl Panel {
         // SAFETY: no activation and no cross-thread send to the target.
         unsafe {
             let target = probe::hwnd(w.id);
-            let mut before = GetWindow(target, GW_HWNDPREV).unwrap_or(HWND_TOP);
-            // Inserting after a topmost window can promote the panel. Stay
-            // in the normal z-order band when the target is its first app.
             let topmost = |h| GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-            if before != HWND_TOP && topmost(before) && !topmost(target) {
-                before = HWND_NOTOPMOST;
-            }
-            if before != self.hwnd || !IsWindowVisible(self.hwnd).as_bool() {
-                let after = if before == self.hwnd { None } else { Some(before) };
-                let mut flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER;
-                if after.is_none() {
-                    flags |= SWP_NOZORDER;
+            let prev = GetWindow(target, GW_HWNDPREV)
+                .ok()
+                .filter(|h| !h.0.is_null())
+                .map(|h| (h.0 as isize, topmost(h)));
+            let action = z_order_plan(
+                topmost(target),
+                prev,
+                self.hwnd.0 as isize,
+                topmost(self.hwnd),
+                IsWindowVisible(self.hwnd).as_bool(),
+            );
+            let base = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            match action {
+                ZAction::None => {}
+                ZAction::ShowOnly => {
+                    SetWindowPos(self.hwnd, None, 0, 0, 0, 0, base | SWP_SHOWWINDOW | SWP_NOZORDER)
+                        .map_err(|e| format!("overlay position: {e}"))?;
                 }
-                SetWindowPos(self.hwnd, after, 0, 0, 0, 0, flags).map_err(|e| format!("overlay position: {e}"))?;
+                ZAction::NoTopmost => {
+                    SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, base | SWP_SHOWWINDOW)
+                        .map_err(|e| format!("overlay position: {e}"))?;
+                }
+                ZAction::After { hwnd, demote } => {
+                    if demote {
+                        SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, base)
+                            .map_err(|e| format!("overlay position: {e}"))?;
+                    }
+                    SetWindowPos(self.hwnd, Some(probe::hwnd(hwnd)), 0, 0, 0, 0, base | SWP_SHOWWINDOW)
+                        .map_err(|e| format!("overlay position: {e}"))?;
+                }
             }
         }
         Ok(())
@@ -245,5 +299,55 @@ impl Drop for Surface {
             let _ = DeleteObject(self.bitmap.into());
             let _ = DeleteDC(self.dc);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn z_order_keeps_panel_below_occluders_and_never_promotes_above_normal_target() {
+        const PANEL: isize = 100;
+        const OTHER: isize = 200;
+        const TASKBAR: isize = 300;
+        // Normal target at top of normal band below a topmost taskbar: stay non-topmost.
+        assert_eq!(
+            z_order_plan(false, Some((TASKBAR, true)), PANEL, false, false),
+            ZAction::NoTopmost
+        );
+        // Already immediately above normal target and visible: no Win32 call needed.
+        assert_eq!(
+            z_order_plan(false, Some((PANEL, false)), PANEL, false, true),
+            ZAction::None
+        );
+        // Same position while hidden after a move: show without altering z-order.
+        assert_eq!(
+            z_order_plan(false, Some((PANEL, false)), PANEL, false, false),
+            ZAction::ShowOnly
+        );
+        // Unrelated normal window occluding the target: sit strictly below it.
+        assert_eq!(
+            z_order_plan(false, Some((OTHER, false)), PANEL, false, true),
+            ZAction::After {
+                hwnd: OTHER,
+                demote: false,
+            }
+        );
+        // Target dropped out of topmost band while panel was still topmost: demote first.
+        assert_eq!(
+            z_order_plan(false, Some((OTHER, false)), PANEL, true, true),
+            ZAction::After {
+                hwnd: OTHER,
+                demote: true,
+            }
+        );
+        assert_eq!(
+            z_order_plan(false, Some((PANEL, true)), PANEL, true, true),
+            ZAction::NoTopmost
+        );
+        // No window above target: stay in normal band.
+        assert_eq!(z_order_plan(false, None, PANEL, false, false), ZAction::NoTopmost);
+        assert_eq!(z_order_plan(true, None, PANEL, false, false), ZAction::NoTopmost);
     }
 }

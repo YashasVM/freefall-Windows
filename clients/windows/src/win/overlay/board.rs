@@ -505,4 +505,107 @@ mod tests {
             assert!(pixels.chunks_exact(4).any(|p| p[3] > 0), "blank rendering for {line}");
         }
     }
+
+    #[test]
+    fn movement_resize_occluded_clicks_and_window_close_clean_up_marks() {
+        let mut b = Board::default();
+        let now = Instant::now();
+        let el = AxElement {
+            role: "button".into(),
+            title: Some("Submit".into()),
+            ..Default::default()
+        };
+        let mut w1 = window();
+        w1.id = 1;
+        w1.scan.elements.push((el.clone(), [-150., 120., 60., 24.]));
+        let w2 = Window {
+            id: 2,
+            rect: [220., 90., 300., 180.],
+            clip: [220., 90., 300., 180.],
+            scale: 1.,
+            scan: Scan::default(),
+        };
+
+        // Add an element-anchored mark and a coordinate mark on window 1, plus one on window 2.
+        let Command::Draw(spec) = parse("box #1 @el keep").unwrap() else {
+            panic!()
+        };
+        b.add(
+            Drawing {
+                spec,
+                place: Placement::rect([-150., 120., 60., 24.]),
+                element: Some(el.clone()),
+            },
+            &[w1.clone(), w2.clone()],
+            now,
+            false,
+        )
+        .unwrap();
+        b.add(
+            drawing("box 300 100 20 20 @edge keep"),
+            &[w1.clone(), w2.clone()],
+            now,
+            false,
+        )
+        .unwrap();
+        let Command::Draw(w2_spec) = parse("point 0 0 @other keep").unwrap() else {
+            panic!()
+        };
+        b.add(
+            Drawing {
+                spec: w2_spec,
+                place: Placement::at([260., 130.]),
+                element: None,
+            },
+            &[w1.clone(), w2.clone()],
+            now,
+            false,
+        )
+        .unwrap();
+        b.preview = Some(("cmd1".into(), 1, [-120., 132.], now));
+
+        // Clicking at w1's mark coordinates while an occluding window (id=99) is under the cursor
+        // must NOT dismiss w1's marks.
+        assert!(!b.click(99, [-150., 120.], false));
+        assert!(!b.click(99, [-150., 120.], true));
+        assert_eq!(b.marks.len(), 3);
+
+        // Window 1 moves (+30, +20) and the element also scrolls +15 px vertically inside it.
+        w1.rect[0] += 30.;
+        w1.rect[1] += 20.;
+        w1.clip = w1.rect;
+        w1.scan.elements[0].1 = [-120., 155., 60., 24.];
+        assert!(b.update(&[w1.clone(), w2.clone()], now));
+        assert_eq!(b.marks[0].drawing.place.rect, [-120., 155., 60., 24.]);
+        let ev = b.events.pop().unwrap();
+        assert_eq!(ev.kind, "moved");
+        assert!(ev.ids.contains(&"el".to_string()) && ev.ids.contains(&"edge".to_string()));
+
+        // Shrink window 1 so @edge's anchor falls outside clip while @el stays inside.
+        w1.rect[2] = 200.;
+        w1.clip = w1.rect;
+        assert!(b.update(&[w1.clone(), w2.clone()], now));
+        assert_eq!(b.marks.len(), 2);
+        let ev = b.events.pop().unwrap();
+        assert_eq!(ev.kind, "dismissed");
+        assert_eq!(ev.ids, vec!["edge".to_string()]);
+
+        // Window 1 closes (absent from live windows): its remaining mark and preview are cleaned up,
+        // while window 2's mark remains untouched.
+        assert!(b.update(std::slice::from_ref(&w2), now));
+        assert!(b.preview.is_none());
+        assert_eq!(b.marks.len(), 1);
+        assert_eq!(b.marks[0].window, 2);
+        let ev = b.events.pop().unwrap();
+        assert_eq!(ev.kind, "dismissed");
+        assert_eq!(ev.ids, vec!["el".to_string()]);
+
+        // Right-clicking window 2 clears its mark with user feedback.
+        assert!(b.click(2, [260., 130.], true));
+        assert!(b.marks.is_empty());
+        let ev = b.events.pop().unwrap();
+        assert_eq!(ev.kind, "cleared");
+        assert_eq!(ev.by, "user");
+        assert_eq!(ev.ids, vec!["other".to_string()]);
+    }
 }

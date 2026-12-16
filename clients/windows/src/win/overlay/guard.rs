@@ -37,9 +37,10 @@ impl Guard {
         }
     }
 
-    pub fn scan(&self, id: isize, target: TargetBinding, stop: &StopToken) -> Result<Scan, String> {
+    pub fn scan(&self, id: isize, target: TargetBinding, stop: &StopToken, exit: &StopToken) -> Result<Scan, String> {
         const ERROR: &str = "draw_secure_field: cannot verify the selected window";
         stop.check()?;
+        exit.check()?;
         let deadline = Instant::now() + Duration::from_millis(800);
         let root = || {
             let (pid, raw) = probe::owner_of(probe::hwnd(id));
@@ -66,6 +67,7 @@ impl Guard {
                     return Err(ERROR.into());
                 }
                 stop.check()?;
+                exit.check()?;
                 let item = nodes.GetElement(i).map_err(|_| ERROR)?;
                 let pid = item.CachedProcessId().ok().map(|p| p as u32);
                 let secure = item.CachedIsPassword().ok().map(|b| b.as_bool());

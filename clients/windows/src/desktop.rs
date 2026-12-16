@@ -166,6 +166,7 @@ pub struct Session {
     tx: SyncSender<Command>,
     overlays: bool,
     stop: StopToken,
+    requested_stop: StopToken,
     state: Arc<Mutex<State>>,
     worker: Option<JoinHandle<Result<(), String>>>,
 }
@@ -220,6 +221,7 @@ impl Session {
     }
 
     pub fn stop(&self) {
+        self.requested_stop.stop();
         self.stop.stop();
     }
 
@@ -280,17 +282,28 @@ fn spawn<T: Transport>(
     let overlays = options.overlays;
     let (tx, rx) = sync_channel(8);
     let stop = StopToken::default();
+    let requested_stop = StopToken::default();
     let state = Arc::new(Mutex::new(State {
         one_shot: config.mode == Mode::Drive,
         ..State::default()
     }));
     let worker_stop = stop.clone();
+    let worker_requested_stop = requested_stop.clone();
     let worker_state = state.clone();
     let worker = thread::Builder::new()
         .name("freefall-session".into())
         .spawn(move || {
             let result = connect().and_then(|t| run(config, options, t, &rx, &worker_stop, &worker_state, &mut emit));
-            let result = if worker_stop.stopped() { Ok(()) } else { result };
+            let result = if worker_requested_stop.stopped()
+                || (worker_stop.stopped()
+                    && result
+                        .as_ref()
+                        .is_err_and(|e| e == "session stopped" || e == "input: cancelled"))
+            {
+                Ok(())
+            } else {
+                result
+            };
             worker_stop.stop();
             if let Err(e) = &result {
                 emit(Event::Error(e.clone()));
@@ -303,6 +316,7 @@ fn spawn<T: Transport>(
         tx,
         overlays,
         stop,
+        requested_stop,
         state,
         worker: Some(worker),
     })

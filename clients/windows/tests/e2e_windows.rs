@@ -702,6 +702,25 @@ fn guide_hwnd() -> Option<windows::Win32::Foundation::HWND> {
     }
 }
 
+fn above(upper: windows::Win32::Foundation::HWND, lower: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
+    let mut cur = upper;
+    for _ in 0..2000 {
+        // SAFETY: read-only z-order walk.
+        let Ok(next) = (unsafe { GetWindow(cur, GW_HWNDNEXT) }) else {
+            return false;
+        };
+        if next.0.is_null() {
+            return false;
+        }
+        if next == lower {
+            return true;
+        }
+        cur = next;
+    }
+    false
+}
+
 #[test]
 fn guide_is_click_through_excluded_from_capture_and_bound_to_one_app() {
     if !enabled() {
@@ -760,12 +779,30 @@ fn guide_is_click_through_excluded_from_capture_and_bound_to_one_app() {
     assert!(result.contains("guide mode never acts"), "{result}");
     assert!(fx.out.try_recv().is_err());
     let other = marked_fixture(&["--magenta"]);
+    let other_hwnd = fixture_window(&other);
     focus(&other);
     std::thread::sleep(Duration::from_millis(150));
     // SAFETY: the unrelated instance must occlude this private guide.
     assert_eq!(
         win::probe::pid_of(unsafe { WindowFromPoint(POINT { x: 454, y: 291 }) }),
         other.pid
+    );
+    assert!(
+        above(other_hwnd, overlay),
+        "unrelated foreground window must sit above overlay"
+    );
+    assert!(
+        above(overlay, target),
+        "overlay must stay immediately above its target while occluded"
+    );
+    focus(&fx);
+    let end = Instant::now() + Duration::from_secs(2);
+    while !(above(overlay, target) && above(overlay, other_hwnd)) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        above(overlay, target) && above(overlay, other_hwnd),
+        "overlay must return above target and other after refocus"
     );
     d.session.stop();
     d.session.join().unwrap();
@@ -818,6 +855,32 @@ fn guide_renders_cards_ink_and_elements_and_follows_the_target() {
         GetWindowRect(guide_hwnd().unwrap(), &mut r).unwrap();
     }
     assert_eq!([r.left, r.top], [160, 180]);
+    // Rapid consecutive moves (faster than the 50ms layout refresh) must follow
+    // without wiping existing kept marks.
+    // SAFETY: move only the opt-in hosted fixture without activation.
+    unsafe {
+        SetWindowPos(target, None, 180, 195, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        SetWindowPos(target, None, 200, 210, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER).unwrap();
+    }
+    let settle_end = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(ov) = guide_hwnd() {
+            // SAFETY: query our own click-through window.
+            unsafe {
+                GetWindowRect(ov, &mut r).unwrap();
+            }
+            if [r.left, r.top] == [200, 210] {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < settle_end,
+            "overlay failed to follow rapid moves; rect={:?}",
+            [r.left, r.top]
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
     let result = d.command("point 151 136");
     assert!(
         result.contains("stale_target") || result.contains("no_frame_mapping"),
@@ -884,6 +947,92 @@ fn private_open_only_verifies_the_running_instance_and_never_changes_focus() {
     }
     // SAFETY: read-only foreground check.
     assert_eq!(unsafe { GetForegroundWindow() }, fixture_window(&other));
+    d.session.stop();
+    d.session.join().unwrap();
+}
+
+#[test]
+fn desktop_drive_takeover_and_target_exit_clean_up_overlays_and_holds() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VK_F15,
+    };
+    win::init().unwrap();
+    let down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
+
+    // 1. Managed Drive with overlays + held Shift: untagged user key press triggers
+    // takeover, releases Shift, NACKs queued commands, and destroys the overlay.
+    let fx = fixture();
+    focus(&fx);
+    let mut d = Desktop::start(&fx, Mode::Drive, true);
+    assert!(d.command("hold shift").contains("hid-events") && down());
+    assert!(
+        d.command("box 106 116 145 41 green @drive keep")
+            .contains(r#""via":"overlay""#)
+    );
+    assert!(guide_hwnd().is_some());
+    d.say(
+        "computer.commands",
+        r#"{"cmds":[{"cmd_id":"w","frame_seq":1,"line":"wait 10000"},{"cmd_id":"after","frame_seq":1,"line":"press a"}]}"#,
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_F15,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: untagged benign key press simulating user takeover on hosted runner.
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    let nack = d.receive("computer.input.nack");
+    assert!(nack.contains(r#""scope":"user-input""#), "{nack}");
+    assert!(nack.contains(r#""shift""#), "{nack}");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !d.session.is_finished() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(d.session.is_finished(), "takeover did not stop managed drive");
+    d.session.join().unwrap();
+    assert!(!down(), "Shift remained held after takeover");
+    assert!(guide_hwnd().is_none(), "overlay survived takeover");
+    drop(fx);
+
+    // 2. Idle Guide session after task completion: target process exit removes
+    // overlays and reports dismissal without waiting for a new frame capture.
+    let fx2 = fixture();
+    focus(&fx2);
+    let mut d = Desktop::start(&fx2, Mode::Guide, true);
+    assert!(
+        d.command("box 106 116 145 41 green @gone keep")
+            .contains(r#""via":"overlay""#)
+    );
+    assert!(guide_hwnd().is_some());
+    d.say(
+        "task.updated",
+        r#"{"task_id":1,"title":"fixture","state":"done","origin":"user"}"#,
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    drop(fx2);
+    let end = Instant::now() + Duration::from_secs(5);
+    while guide_hwnd().is_some() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(guide_hwnd().is_none(), "overlay survived target process exit");
+    let ev = d.receive("draw.event");
+    assert!(
+        (ev.contains(r#""kind":"dismissed""#) || ev.contains(r#""kind":"cleared""#)) && ev.contains("gone"),
+        "{ev}"
+    );
     d.session.stop();
     d.session.join().unwrap();
 }

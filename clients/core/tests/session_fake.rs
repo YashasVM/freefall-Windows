@@ -1035,3 +1035,262 @@ fn private_guide_negotiates_draw_uses_the_named_table_and_honors_escape_and_paus
     assert!(c.stopped());
     assert!(h.posted.borrow().is_empty() && h.acted.borrow().is_empty());
 }
+
+#[test]
+fn overlay_layout_check_throttles_and_cleans_up_overlay_and_holds_on_change() {
+    use freefall_client_core::backend::{Capture, Frame};
+    use freefall_client_core::draw::{Drawing, Feedback, Overlay};
+    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use std::{cell::Cell, rc::Rc};
+
+    struct LayoutCapture {
+        inner: fakes::FakeCapture,
+        checks: Rc<Cell<u32>>,
+        broken: Rc<Cell<bool>>,
+    }
+    impl Capture for LayoutCapture {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.inner.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.inner.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            self.inner.windows()
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+            self.inner.grab(display, plan)
+        }
+        fn validate_layout(&self) -> Result<(), String> {
+            self.checks.set(self.checks.get() + 1);
+            if self.broken.get() {
+                Err("capture: display layout changed".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct TrackedOverlay {
+        dropped: Rc<Cell<bool>>,
+    }
+    impl Overlay for TrackedOverlay {
+        fn draw(&mut self, _: Drawing) -> Result<(), String> {
+            Ok(())
+        }
+        fn clear_user(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn feedback(&mut self) -> Result<Vec<Feedback>, String> {
+            Ok(Vec::new())
+        }
+    }
+    impl Drop for TrackedOverlay {
+        fn drop(&mut self) {
+            self.dropped.set(true);
+        }
+    }
+
+    // 1. Guide mode: poll_user throttles layout checks to ~250ms and stops/drops overlay on change.
+    let checks = Rc::new(Cell::new(0));
+    let broken = Rc::new(Cell::new(false));
+    let dropped = Rc::new(Cell::new(false));
+    let (client, server) = mem_pair();
+    let (mut b, _) = fakes::backends(Some(APP));
+    let mut inner = fakes::FakeCapture::new();
+    inner.owner = Some(APP);
+    inner.windows.push(WindowInfo {
+        owner: APP,
+        rect: [100.0, 100.0, 800.0, 500.0],
+        on_screen: true,
+    });
+    b.capture = Box::new(LayoutCapture {
+        inner,
+        checks: checks.clone(),
+        broken: broken.clone(),
+    });
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.scope = CaptureScope::Private {
+        binding: APP,
+        display: 1,
+        name: "fixture".into(),
+    };
+    let mut c = Client::new(cfg, client, b)
+        .with_overlay(Box::new(TrackedOverlay {
+            dropped: dropped.clone(),
+        }))
+        .unwrap();
+    let mut brain = Brain(server);
+    brain.say(ev::SESSION_CREATED, json!({"session":"s_1","brain":"fixture"}));
+    c.start(T).unwrap();
+    brain.expect(ev::SESSION_CREATE);
+
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    assert_eq!(checks.get(), 1, "layout check must be throttled within 250ms");
+    assert!(!dropped.get());
+
+    broken.set(true);
+    std::thread::sleep(Duration::from_millis(260));
+    let err = c.poll_user().unwrap_err();
+    assert!(err.contains("display layout changed"), "{err}");
+    assert!(c.stopped(), "layout failure must stop the session");
+    assert!(dropped.get(), "layout failure must tear down overlays immediately");
+
+    // 2. Drive mode with overlay + held key: layout change releases held input AND drops overlay.
+    let checks = Rc::new(Cell::new(0));
+    let broken = Rc::new(Cell::new(false));
+    let dropped = Rc::new(Cell::new(false));
+    let (client, server) = mem_pair();
+    let (mut b, h) = fakes::backends(Some(APP));
+    let mut inner = fakes::FakeCapture::new();
+    inner.owner = Some(APP);
+    inner.windows.push(WindowInfo {
+        owner: APP,
+        rect: [100.0, 100.0, 800.0, 500.0],
+        on_screen: true,
+    });
+    b.capture = Box::new(LayoutCapture {
+        inner,
+        checks: checks.clone(),
+        broken: broken.clone(),
+    });
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        binding: APP,
+        display: 1,
+        name: "fixture".into(),
+    };
+    let mut c = Client::new(cfg, client, b)
+        .with_overlay(Box::new(TrackedOverlay {
+            dropped: dropped.clone(),
+        }))
+        .unwrap();
+    let mut brain = Brain(server);
+    brain.say(ev::SESSION_CREATED, json!({"session":"s_1","brain":"fixture"}));
+    c.start(T).unwrap();
+    brain.expect(ev::SESSION_CREATE);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    assert_eq!(
+        command(&mut brain, &mut c, json!([cmd("c1", "hold shift")]))[0]["ok"],
+        true
+    );
+    assert_eq!(h.held.borrow().names(), ["shift"]);
+
+    broken.set(true);
+    let err = c.poll_user().unwrap_err();
+    assert!(err.contains("display layout changed"), "{err}");
+    assert!(c.stopped());
+    assert!(
+        h.held.borrow().is_empty(),
+        "held Shift must be released on layout change"
+    );
+    assert!(dropped.get(), "overlay must be dropped on layout change");
+}
+
+#[test]
+fn takeover_and_double_escape_immediately_drop_overlay_and_release_holds() {
+    use freefall_client_core::draw::{Drawing, Feedback, Overlay};
+    use std::{cell::Cell, rc::Rc};
+
+    struct TrackedOverlay {
+        dropped: Rc<Cell<bool>>,
+        cleared: Rc<Cell<u32>>,
+    }
+    impl Overlay for TrackedOverlay {
+        fn draw(&mut self, _: Drawing) -> Result<(), String> {
+            Ok(())
+        }
+        fn clear_user(&mut self) -> Result<(), String> {
+            self.cleared.set(self.cleared.get() + 1);
+            Ok(())
+        }
+        fn feedback(&mut self) -> Result<Vec<Feedback>, String> {
+            Ok(Vec::new())
+        }
+    }
+    impl Drop for TrackedOverlay {
+        fn drop(&mut self) {
+            self.dropped.set(true);
+        }
+    }
+
+    // 1. Managed Drive takeover via user click: stops, releases hold, drops overlay immediately.
+    let dropped = Rc::new(Cell::new(false));
+    let cleared = Rc::new(Cell::new(0));
+    let (client, server) = mem_pair();
+    let (b, h) = fakes::backends(Some(APP));
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        binding: APP,
+        display: 1,
+        name: "fixture".into(),
+    };
+    let mut c = Client::new(cfg, client, b)
+        .require_local_prompt()
+        .with_overlay(Box::new(TrackedOverlay {
+            dropped: dropped.clone(),
+            cleared: cleared.clone(),
+        }))
+        .unwrap();
+    let mut brain = Brain(server);
+    brain.say(ev::SESSION_CREATED, json!({"session":"s_1","brain":"fixture"}));
+    c.start(T).unwrap();
+    brain.expect(ev::SESSION_CREATE);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    c.send_text("work").unwrap();
+    brain.expect(ev::INPUT_TEXT_APPEND);
+    assert_eq!(
+        command(&mut brain, &mut c, json!([cmd("c1", "hold control")]))[0]["ok"],
+        true
+    );
+    assert_eq!(h.held.borrow().names(), ["control"]);
+    assert!(!dropped.get());
+
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Interrupt);
+    assert!(c.stopped());
+    assert!(h.held.borrow().is_empty(), "held control must be released on takeover");
+    assert!(dropped.get(), "overlay must be dropped immediately on managed takeover");
+    let nack = brain.expect(ev::INPUT_NACK);
+    assert_eq!(nack["scope"], json!("user-input"));
+    assert_eq!(nack["released"], json!(["control"]));
+
+    // 2. Guide double Escape: 1st clears marks, 2nd stops and drops overlay immediately.
+    let dropped = Rc::new(Cell::new(false));
+    let cleared = Rc::new(Cell::new(0));
+    let (client, server) = mem_pair();
+    let (b, _) = fakes::backends(Some(APP));
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.scope = CaptureScope::Private {
+        binding: APP,
+        display: 1,
+        name: "fixture".into(),
+    };
+    let mut c = Client::new(cfg, client, b)
+        .with_overlay(Box::new(TrackedOverlay {
+            dropped: dropped.clone(),
+            cleared: cleared.clone(),
+        }))
+        .unwrap();
+    let mut brain = Brain(server);
+    brain.say(ev::SESSION_CREATED, json!({"session":"s_1","brain":"fixture"}));
+    c.start(T).unwrap();
+    brain.expect(ev::SESSION_CREATE);
+
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(cleared.get(), 1);
+    assert!(!dropped.get());
+    assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert!(dropped.get(), "overlay must be dropped immediately on double Escape");
+    assert_eq!(brain.expect(ev::INPUT_NACK)["scope"], json!("escape"));
+}

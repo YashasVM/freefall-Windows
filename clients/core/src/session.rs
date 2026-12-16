@@ -875,8 +875,11 @@ impl<T: Transport> Client<T> {
     pub fn poll_user(&mut self) -> Result<Decision, String> {
         // A completed guide may keep its marks visible without capturing
         // further frames. The display and scale must still match the frame.
-        if self.overlay.is_some() && Instant::now() >= self.next_layout_check {
-            self.b.capture.validate_layout()?;
+        if !self.stopped() && self.overlay.is_some() && Instant::now() >= self.next_layout_check {
+            if let Err(error) = self.b.capture.validate_layout() {
+                let _ = self.stop();
+                return Err(error);
+            }
             self.next_layout_check = Instant::now() + Duration::from_millis(250);
         }
         if !self.b.input.held().is_empty()
@@ -886,7 +889,7 @@ impl<T: Transport> Client<T> {
                 .validate_held()
                 .and_then(|_| self.b.capture.validate_layout())
         {
-            self.stop()?;
+            let _ = self.stop();
             return Err(error);
         }
         let events = match self.monitor.as_mut() {
@@ -1033,6 +1036,11 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::Drive && self.local_prompt.is_some() {
             // A delayed planner response must not resume a desktop task after takeover.
             self.stop.stop();
+        }
+        if self.stopped() {
+            // Destroy active overlays immediately on Esc twice or managed takeover,
+            // even before transport cleanup or caller teardown.
+            self.overlay = None;
         }
         self.approved_command = None;
         self.deny_pending()?;

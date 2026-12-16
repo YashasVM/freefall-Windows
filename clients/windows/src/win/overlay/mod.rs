@@ -62,6 +62,7 @@ pub(crate) struct Renderer {
     worker: Option<JoinHandle<()>>,
     companion: bool,
     stop: StopToken,
+    exit: StopToken,
 }
 
 impl Renderer {
@@ -76,6 +77,8 @@ impl Renderer {
         let (notify, events) = sync_channel(32);
         let (ready, started) = sync_channel(1);
         let cancel = stop.clone();
+        let exit = StopToken::default();
+        let worker_exit = exit.clone();
         let worker = thread::Builder::new()
             .name("freefall-guide".into())
             .spawn(move || {
@@ -98,6 +101,7 @@ impl Renderer {
                     companion,
                     guard,
                     stop: cancel,
+                    exit: worker_exit,
                     animate: animations(),
                     board: Board::default(),
                     windows: Vec::new(),
@@ -119,6 +123,7 @@ impl Renderer {
             worker: Some(worker),
             companion,
             stop,
+            exit,
         })
     }
 
@@ -145,7 +150,10 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        let _ = self.tx.send(Message::Exit);
+        // Wake and abort the overlay thread without mutating the session's StopToken
+        // or blocking on a full message channel.
+        self.exit.stop();
+        let _ = self.tx.try_send(Message::Exit);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -187,11 +195,43 @@ fn animations() -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paint {
+    Done(bool),
+    /// A tracked window moved or resized while painting; its panel was hidden
+    /// and will repaint cleanly after the next layout refresh.
+    Moved,
+}
+
+fn tracked_window_ids(
+    panel_ids: impl IntoIterator<Item = isize>,
+    board: &Board,
+    selected_id: Option<isize>,
+) -> Vec<isize> {
+    let mut ids = Vec::new();
+    let mut push = |id: isize| {
+        if Some(id) != selected_id && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for id in panel_ids {
+        push(id);
+    }
+    for mark in &board.marks {
+        push(mark.window);
+    }
+    if let Some((_, id, ..)) = &board.preview {
+        push(*id);
+    }
+    ids
+}
+
 struct Scene {
     target: TargetBinding,
     display: Rect,
     companion: bool,
     stop: StopToken,
+    exit: StopToken,
     animate: bool,
     guard: Guard,
     board: Board,
@@ -202,16 +242,28 @@ struct Scene {
 }
 
 impl Scene {
+    fn stopped(&self) -> bool {
+        self.stop.stopped() || self.exit.stopped()
+    }
+
+    fn flush_events(&mut self, notify: &SyncSender<Feedback>) {
+        for e in self.board.events.drain(..) {
+            let _ = notify.try_send(e);
+        }
+    }
+
     fn run(&mut self, rx: Receiver<Message>, notify: SyncSender<Feedback>, clicks: Receiver<Click>) {
         let mut repaint = false;
-        while !self.stop.stopped() && panel::pump() {
-            let message = match rx.recv_timeout(Duration::from_millis(if repaint { 16 } else { 32 })) {
+        let mut awaiting_layout = false;
+        while !self.stopped() && panel::pump() {
+            let wait_ms = if repaint || awaiting_layout { 16 } else { 32 };
+            let message = match rx.recv_timeout(Duration::from_millis(wait_ms)) {
                 Ok(Message::Exit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
             };
             let now = Instant::now();
-            if self.stop.stopped() {
+            if self.stopped() {
                 break;
             }
             let active = !self.board.marks.is_empty() || self.board.preview.is_some();
@@ -234,6 +286,7 @@ impl Scene {
                 if let Some(raw) = anchor.select(probe::raw_windows(), self.target.pid, self.display) {
                     let id = raw.hwnd;
                     dirty = self.refresh(now, Some(raw));
+                    awaiting_layout = false;
                     if self.windows.first().is_none_or(|w| w.id != id) {
                         ready = Err("draw_secure_field: cannot verify the selected window".into());
                     }
@@ -241,7 +294,8 @@ impl Scene {
                     ready = Err("off_target_window: no selected window at that point".into());
                 }
             } else if message.is_none() && active && now >= self.next_layout {
-                dirty = self.refresh(now, None);
+                dirty = self.refresh(now, None) || awaiting_layout;
+                awaiting_layout = false;
             }
             for (x, y, right) in clicks.try_iter() {
                 if !active {
@@ -259,18 +313,40 @@ impl Scene {
                 Some(Message::Draw(drawing, reply)) => {
                     // Reject a failed placement without evicting any existing mark.
                     let before = self.board.clone();
-                    let result = ready
-                        .and_then(|()| self.board.add(*drawing, &self.windows, now, self.animate))
-                        .and_then(|()| self.paint(now));
-                    match result {
-                        Ok(again) => {
-                            repaint = again;
-                            dirty = false;
-                            let _ = reply.send(Ok(()));
-                        }
+                    let strict = !matches!(drawing.spec.shape, Shape::Clear | Shape::Erase);
+                    let added = ready.and_then(|()| self.board.add(*drawing, &self.windows, now, self.animate));
+                    match added {
+                        Ok(()) => match self.paint(now, strict) {
+                            Ok(Paint::Done(again)) => {
+                                repaint = again;
+                                awaiting_layout = false;
+                                dirty = false;
+                                self.flush_events(&notify);
+                                let _ = reply.send(Ok(()));
+                            }
+                            Ok(Paint::Moved) => {
+                                repaint = false;
+                                awaiting_layout = true;
+                                dirty = false;
+                                self.flush_events(&notify);
+                                let _ = reply.send(Ok(()));
+                            }
+                            Err(e) => {
+                                self.board = before;
+                                if e == "stale_target" {
+                                    // The window moved during placement; keep existing
+                                    // marks hidden until the next layout refresh.
+                                    awaiting_layout = true;
+                                    repaint = false;
+                                    dirty = false;
+                                } else {
+                                    dirty = true;
+                                }
+                                let _ = reply.send(Err(e));
+                            }
+                        },
                         Err(e) => {
                             self.board = before;
-                            dirty = true;
                             let _ = reply.send(Err(e));
                         }
                     }
@@ -279,6 +355,10 @@ impl Scene {
                     self.board.clear_user();
                     self.panels.clear();
                     repaint = false;
+                    awaiting_layout = false;
+                    dirty = false;
+                    // Deliver feedback before replying so caller draw_feedback() sees it immediately.
+                    self.flush_events(&notify);
                     let _ = reply.send(Ok(()));
                 }
                 Some(Message::Preview(id, point)) if self.companion => {
@@ -295,24 +375,29 @@ impl Scene {
                 }
                 _ => {}
             }
-            if dirty || repaint {
-                match self.paint(now) {
-                    Ok(again) => repaint = again,
+            if (dirty || repaint) && !awaiting_layout {
+                match self.paint(now, false) {
+                    Ok(Paint::Done(again)) => repaint = again,
+                    Ok(Paint::Moved) => {
+                        repaint = false;
+                        awaiting_layout = true;
+                    }
                     Err(_) => {
+                        self.flush_events(&notify);
+                        let ids = self.board.marks.drain(..).filter_map(|m| m.drawing.spec.id).collect();
                         self.panels.clear();
                         self.board = Board::default();
                         repaint = false;
+                        awaiting_layout = false;
                         let _ = notify.try_send(Feedback {
                             kind: "cleared",
                             by: "client",
-                            ids: Vec::new(),
+                            ids,
                         });
                     }
                 }
             }
-            for e in self.board.events.drain(..) {
-                let _ = notify.try_send(e);
-            }
+            self.flush_events(&notify);
         }
         self.panels.clear();
     }
@@ -327,14 +412,14 @@ impl Scene {
             self.next_scan = now + Duration::from_millis(250);
         }
         // Enumerate the desktop only on a new placement. During movement or
-        // animation we need geometry for our existing panels alone.
+        // animation we need geometry for our existing tracked windows alone.
         let selected_id = selected.as_ref().map(|w| w.hwnd);
-        let tracked = self.panels.keys().copied().filter(|id| Some(*id) != selected_id);
+        let tracked = tracked_window_ids(self.panels.keys().copied(), &self.board, selected_id);
         for raw in selected
             .into_iter()
-            .chain(tracked.map(|id| probe::raw_window(probe::hwnd(id))))
+            .chain(tracked.into_iter().map(|id| probe::raw_window(probe::hwnd(id))))
         {
-            if self.stop.stopped() {
+            if self.stopped() {
                 break;
             }
             if !raw.on_screen() || winlist::owner(&raw).0 != self.target.pid {
@@ -362,7 +447,7 @@ impl Scene {
             let geometry = match previous {
                 Some(w) if !moved && !scan && Some(id) != selected_id => w.scan,
                 previous => {
-                    let Ok(read) = self.guard.scan(id, self.target, &self.stop) else {
+                    let Ok(read) = self.guard.scan(id, self.target, &self.stop, &self.exit) else {
                         continue;
                     };
                     changed |= previous.is_none_or(|w| w.scan.protected != read.protected);
@@ -387,14 +472,16 @@ impl Scene {
         changed || previous_count != self.windows.len()
     }
 
-    fn paint(&mut self, now: Instant) -> Result<bool, String> {
+    fn paint(&mut self, now: Instant, strict: bool) -> Result<Paint, String> {
         let mut animate_more = false;
+        let mut moved = false;
         let preview = self.board.preview.as_ref();
         let last = self.board.marks.last().map(|m| m.start);
         let mut pixels = 0.;
         let mut live = Vec::new();
         for w in &self.windows {
             self.stop.check()?;
+            self.exit.check()?;
             let fly = preview.filter(|(_, id, ..)| *id == w.id);
             if fly.is_none() && !self.board.marks.iter().any(|m| m.window == w.id) {
                 continue;
@@ -426,20 +513,129 @@ impl Scene {
                 canvas.finish()?;
             }
             self.stop.check()?;
+            self.exit.check()?;
             // UIA and painting may have taken time. A valid process alone
             // does not prove that its window is still here on this desktop.
             let raw = probe::raw_window(probe::hwnd(w.id));
             if !raw.on_screen()
-                || raw.rect() != w.rect
                 || winlist::owner(&raw).0 != self.target.pid
                 || probe::start_time(self.target.pid) != Some(self.target.start_time)
             {
+                panel.hide();
                 return Err("stale_target".into());
+            }
+            if raw.rect() != w.rect {
+                panel.hide();
+                if strict {
+                    return Err("stale_target".into());
+                }
+                moved = true;
+                live.push(w.id);
+                continue;
             }
             panel.show(w)?;
             live.push(w.id);
         }
         self.panels.retain(|id, _| live.contains(id));
-        Ok(animate_more)
+        Ok(if moved { Paint::Moved } else { Paint::Done(animate_more) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::draw::Placement;
+    use freefall_client_core::lines::{Line as Command, parse};
+
+    fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> winlist::RawWindow {
+        winlist::RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            bounds,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn anchor_selects_topmost_target_window_on_display_even_under_occlusion() {
+        let display = [0., 0., 1920., 1080.];
+        let mut minimized = raw(10, 42, [100, 100, 500, 400]);
+        minimized.iconic = true;
+        let mut cloaked = raw(11, 42, [100, 100, 500, 400]);
+        cloaked.cloaked = true;
+        let off_display = raw(12, 42, [-800, 100, -100, 400]);
+        let occluder = raw(1, 99, [100, 100, 500, 400]);
+        let top_target = raw(2, 42, [100, 100, 500, 400]);
+        let covered_target = raw(3, 42, [100, 100, 600, 500]);
+        let windows = vec![
+            occluder,
+            minimized,
+            cloaked,
+            off_display,
+            top_target.clone(),
+            covered_target.clone(),
+        ];
+
+        assert_eq!(
+            Anchor::At([250., 250.])
+                .select(windows.clone(), 42, display)
+                .map(|w| w.hwnd),
+            Some(2),
+            "occluder skipped; topmost visible target owns the overlap"
+        );
+        assert_eq!(
+            Anchor::At([550., 450.])
+                .select(windows.clone(), 42, display)
+                .map(|w| w.hwnd),
+            Some(3),
+            "non-overlapped region selects the second target window"
+        );
+        assert_eq!(
+            Anchor::Top.select(windows.clone(), 42, display).map(|w| w.hwnd),
+            Some(2)
+        );
+        assert!(Anchor::At([50., 50.]).select(windows, 42, display).is_none());
+
+        // UWP Store frame attributed to the hosted app's PID.
+        let mut uwp = raw(50, 500, [100, 100, 400, 400]);
+        uwp.class = winlist::FRAME_HOST_CLASS.into();
+        uwp.frame_host = true;
+        uwp.hosted = vec![(winlist::CORE_WINDOW_CLASS.into(), 77, 51)];
+        assert_eq!(
+            Anchor::At([200., 200.]).select(vec![uwp], 77, display).map(|w| w.hwnd),
+            Some(50)
+        );
+    }
+
+    #[test]
+    fn tracked_window_ids_unions_panels_marks_and_preview_without_selected() {
+        let Command::Draw(spec) = parse("point 50 50").unwrap() else {
+            panic!()
+        };
+        let mut board = Board::default();
+        let w = Window {
+            id: 20,
+            rect: [0., 0., 200., 200.],
+            clip: [0., 0., 200., 200.],
+            scale: 1.,
+            scan: board::Scan::default(),
+        };
+        let now = Instant::now();
+        board
+            .add(
+                Drawing {
+                    spec,
+                    place: Placement::at([50., 50.]),
+                    element: None,
+                },
+                &[w],
+                now,
+                false,
+            )
+            .unwrap();
+        board.preview = Some(("cmd".into(), 30, [60., 60.], now));
+        assert_eq!(tracked_window_ids([10, 20], &board, Some(10)), vec![20, 30]);
+        assert_eq!(tracked_window_ids([10], &board, None), vec![10, 20, 30]);
     }
 }
