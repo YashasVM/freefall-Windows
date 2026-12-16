@@ -79,6 +79,11 @@ pub mod property {
 /// Longest field value put in an element table.
 pub const MAX_VALUE_CHARS: usize = 200;
 
+/// Missing ownership or secure-state properties are never treated as safe.
+pub fn readable(target: TargetBinding, pid: Option<u32>, password: Option<bool>) -> bool {
+    target.pid != 0 && pid == Some(target.pid) && password == Some(false)
+}
+
 /// Is the value of this element read for the table? Text fields and combo
 /// boxes only, never a password field, never anything under one.
 pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -> bool {
@@ -266,6 +271,20 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>) -> Res
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn foreign_unknown_and_secure_nodes_are_pruned_before_reading_values() {
+        let owner = TargetBinding { pid: 7, start_time: 42 };
+        assert!(readable(owner, Some(7), Some(false)));
+        for (pid, password) in [
+            (None, Some(false)),
+            (Some(8), Some(false)),
+            (Some(7), None),
+            (Some(7), Some(true)),
+        ] {
+            assert!(!readable(owner, pid, password));
+        }
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {

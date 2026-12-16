@@ -378,6 +378,16 @@ pub struct Say {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InkDraw {
+    pub shape: String,
+    pub params: serde_json::Map<String, Value>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ErrorEvent {
     pub code: String,
     pub message: String,
@@ -404,6 +414,7 @@ pub enum BrainEvent {
     Label(LabelUpdated),
     Commands(Commands),
     ConfirmRequest(ConfirmRequest),
+    Draw(InkDraw),
     Say(Say),
     Error(ErrorEvent),
     AxQuery(AxQuery),
@@ -413,11 +424,15 @@ pub enum BrainEvent {
 
 impl BrainEvent {
     pub fn parse(text: &str) -> Result<BrainEvent, String> {
+        Self::decode(text).map(|(_, event)| event)
+    }
+
+    pub(crate) fn decode(text: &str) -> Result<(Option<String>, BrainEvent), String> {
         let env: Envelope = serde_json::from_str(text).map_err(|e| format!("bad envelope: {e}"))?;
         fn data<T: serde::de::DeserializeOwned>(env: &Envelope) -> Result<T, String> {
             serde_json::from_value(env.data.clone()).map_err(|e| format!("bad {} data: {e}", env.kind))
         }
-        Ok(match env.kind.as_str() {
+        let event = match env.kind.as_str() {
             ev::SESSION_CREATED => BrainEvent::SessionCreated(data(&env)?),
             ev::LABEL_UPDATED => BrainEvent::Label(data(&env)?),
             ev::COMMANDS => {
@@ -432,13 +447,15 @@ impl BrainEvent {
                 BrainEvent::Commands(batch)
             }
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
+            ev::INK_DRAW => BrainEvent::Draw(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
-        })
+        };
+        Ok((env.session, event))
     }
 }
 

@@ -10,8 +10,12 @@ pub mod probe;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::safety::StopToken;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{
+    AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
+    SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
+};
 
 use crate::winlist;
 
@@ -20,8 +24,16 @@ use crate::winlist;
 pub fn init() -> Result<(), String> {
     // SAFETY: process-wide settings, called before any window or COM object.
     unsafe {
-        // Fails when already set (by a manifest): fine either way.
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+        // The shell may already have set a process context via its manifest.
+        // Verify the effective session thread context in either case.
+        let _ = SetProcessDpiAwarenessContext(dpi);
+        if !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), dpi).as_bool() {
+            let _ = SetThreadDpiAwarenessContext(dpi);
+            if !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), dpi).as_bool() {
+                return Err("Windows per-monitor DPI awareness v2 is unavailable".into());
+            }
+        }
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
@@ -39,9 +51,13 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
+    backends_with_stop(target, StopToken::default())
+}
+
+pub fn backends_with_stop(target: Option<TargetBinding>, stop: StopToken) -> Result<Backends, String> {
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new(target)?),
-        ax: Box::new(ax::WinAx::new()?),
+        capture: Box::new(capture::WinCapture::new(target)?.with_stop(stop.clone())),
+        ax: Box::new(ax::WinAx::new()?.with_stop(stop)),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })

@@ -217,13 +217,88 @@ pub fn require_on_target(
     Ok(())
 }
 
-/// Drive mode, pure. Plans every event's records first (an unknown key
-/// refuses the whole batch before anything is sent), then sends them in
-/// SendInput batches split at sleeps. `send` returns how many records
-/// Windows accepted. `held` follows each event whose records all went out.
-/// When Windows cuts a batch short (UIPI, a secure desktop), it lets go of
-/// everything the agent holds, including a key left down in the middle of
-/// an event (a Unicode character), and returns an error.
+/// Sleep in short intervals so a hook event or the desktop stop button can
+/// cut a dispatch short. Recheck at the end, including on the last event.
+pub fn wait_checked(
+    mut ms: u64,
+    sleep: &mut dyn FnMut(u64),
+    check: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    while ms > 0 {
+        check()?;
+        let step = ms.min(10);
+        sleep(step);
+        ms -= step;
+    }
+    check()
+}
+
+/// Validate the entire plan before posting. Check focus, ownership and stop
+/// between logical events, keeping both halves of one surrogate pair together.
+/// Cleanup records bypass normal dispatch checks, never a subsequent action.
+pub fn drive_checked(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Option<i16>,
+    held: &mut Held,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+    sleep: &mut dyn FnMut(u64),
+    check: &mut impl FnMut(&[PlannedEvent], &Held) -> Result<(), String>,
+) -> Result<(), String> {
+    let per_event: Vec<Vec<Record>> = events
+        .iter()
+        .map(|e| records_with(std::slice::from_ref(e), screen, layout))
+        .collect::<Result<_, _>>()?;
+    let mut dangling = Vec::new();
+    let mut post = |batch: &[Record]| -> Result<(), String> {
+        let sent = send(batch);
+        if sent < batch.len() {
+            dangling = ups_for(&batch[..sent]);
+            return Err("input: SendInput was blocked part way".into());
+        }
+        Ok(())
+    };
+    let result = (|| {
+        check(events, held)?;
+        for (e, records) in events.iter().zip(&per_event) {
+            let one = std::slice::from_ref(e);
+            match e {
+                PlannedEvent::Sleep { ms } => wait_checked(*ms, sleep, &mut || check(one, held))?,
+                PlannedEvent::Unicode { text } => {
+                    let mut start = 0;
+                    for ch in text.chars() {
+                        let end = start + 2 * ch.len_utf16();
+                        check(one, held)?;
+                        post(&records[start..end])?;
+                        start = end;
+                    }
+                }
+                _ => {
+                    check(one, held)?;
+                    if !records.is_empty() {
+                        post(records)?;
+                    }
+                    held.apply(e);
+                }
+            }
+        }
+        Ok::<_, String>(())
+    })();
+    if let Err(error) = result {
+        dangling.extend(release_records(held, screen, layout));
+        if !dangling.is_empty() {
+            if send(&dangling) < dangling.len() {
+                return Err(format!("{error}, Windows blocked input cleanup"));
+            }
+            held.clear();
+            return Err(format!("{error}, held input released"));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// A deterministic dispatch harness for callers without a user monitor.
 pub fn drive(
     events: &[PlannedEvent],
     screen: VirtualScreen,
@@ -232,50 +307,7 @@ pub fn drive(
     send: &mut dyn FnMut(&[Record]) -> usize,
     sleep: &mut dyn FnMut(u64),
 ) -> Result<(), String> {
-    let per_event: Vec<Vec<Record>> = events
-        .iter()
-        .map(|e| records_with(std::slice::from_ref(e), screen, layout))
-        .collect::<Result<_, _>>()?;
-    let mut i = 0;
-    while i < events.len() {
-        if let PlannedEvent::Sleep { ms } = events[i] {
-            sleep(ms);
-            i += 1;
-            continue;
-        }
-        let end = (i..events.len())
-            .find(|&k| matches!(events[k], PlannedEvent::Sleep { .. }))
-            .unwrap_or(events.len());
-        let batch: Vec<Record> = per_event[i..end].iter().flatten().cloned().collect();
-        let sent = if batch.is_empty() {
-            0
-        } else {
-            send(&batch).min(batch.len())
-        };
-        let mut left = sent;
-        let mut dangling = Vec::new();
-        for k in i..end {
-            let n = per_event[k].len();
-            if left >= n {
-                held.apply(&events[k]);
-                left -= n;
-            } else {
-                dangling = ups_for(&per_event[k][..left]);
-                break;
-            }
-        }
-        if sent < batch.len() {
-            let mut release = dangling;
-            release.extend(release_records(held, screen, layout));
-            held.clear();
-            if !release.is_empty() {
-                send(&release);
-            }
-            return Err("input: SendInput was blocked part way (UIPI or a secure desktop); held keys released".into());
-        }
-        i = end;
-    }
-    Ok(())
+    drive_checked(events, screen, layout, held, send, sleep, &mut |_, _| Ok(()))
 }
 
 /// Records that let go of everything in `held`.
@@ -633,7 +665,7 @@ mod tests {
             &mut |ms| slept.push(ms),
         )
         .unwrap();
-        assert_eq!(sent.len(), 2, "split at the sleep");
+        assert_eq!(sent.len(), 3, "each logical input is revalidated");
         assert_eq!(slept, vec![5]);
         assert_eq!(held.names(), ["control", "mouse_left"]);
         // Release: button up, then ctrl up.
@@ -665,8 +697,7 @@ mod tests {
             PlannedEvent::Unicode { text: "ab".into() },
         ];
         let mut sent: Vec<Vec<Record>> = Vec::new();
-        // Windows takes ctrl down and 'a' down, then blocks (3 of 5 records).
-        let mut first = true;
+        // Windows takes ctrl down and 'a' down, then blocks the key-up.
         let r = drive(
             &events,
             SCREEN,
@@ -674,13 +705,13 @@ mod tests {
             &mut held,
             &mut |b| {
                 sent.push(b.to_vec());
-                if std::mem::take(&mut first) { 2 } else { b.len() }
+                if sent.len() == 2 { 1 } else { b.len() }
             },
             &mut |_| {},
         );
         assert!(r.unwrap_err().contains("released"));
         assert!(held.is_empty());
-        let release = &sent[1];
+        let release = &sent[2];
         assert_eq!(
             release,
             &vec![
@@ -719,6 +750,91 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn stop_inside_wait_and_focus_loss_inside_unicode_never_send_the_remainder() {
+        use std::cell::Cell;
+        let mut held = Held::default();
+        let mut sent = Vec::new();
+        let elapsed = Cell::new(0);
+        let events = [
+            PlannedEvent::KeyDown { key: "shift".into() },
+            PlannedEvent::Sleep { ms: 5000 },
+            PlannedEvent::KeyDown { key: "x".into() },
+        ];
+        let result = drive_checked(
+            &events,
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                sent.extend_from_slice(b);
+                b.len()
+            },
+            &mut |ms| elapsed.set(elapsed.get() + ms),
+            &mut |_, _| {
+                if elapsed.get() >= 20 {
+                    Err("cancelled".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert_eq!(elapsed.get(), 20);
+        assert!(held.is_empty());
+        assert_eq!(sent.len(), 2);
+        assert!(matches!(
+            sent[1],
+            Record::Key {
+                vk: 0xA0,
+                flags: KEYEVENTF_KEYUP,
+                ..
+            }
+        ));
+
+        let foreground = Cell::new(true);
+        sent.clear();
+        let result = drive_checked(
+            &[PlannedEvent::Unicode { text: "😀x".into() }],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                sent.extend_from_slice(b);
+                foreground.set(false);
+                b.len()
+            },
+            &mut |_| {},
+            &mut |_, _| {
+                if foreground.get() {
+                    Ok(())
+                } else {
+                    Err("focus lost".into())
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err(), "focus lost");
+        assert_eq!(sent.len(), 4, "only the surrogate pair went out");
+    }
+
+    #[test]
+    fn failed_cleanup_never_claims_a_successful_release() {
+        let mut held = Held::default();
+        held.apply(&PlannedEvent::KeyDown { key: "shift".into() });
+        let error = drive_checked(
+            &[PlannedEvent::KeyDown { key: "x".into() }],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |_| 0,
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.contains("blocked input cleanup"));
+        assert_eq!(held.names(), ["shift"]);
     }
 
     #[test]

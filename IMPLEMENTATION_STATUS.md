@@ -7,7 +7,7 @@ Public repository: https://github.com/YashasVM/freefall-Windows
 
 - Active integration owner (Neon continuation): [Resume Windows port integration (Neon continuation)](t3-thread://v2/e10cde79-7c26-4cdd-94e7-dc4bcecb9fc8/mcp:launch:fb9b302c434b6fc44a09386a6b3976eee5ea8918966566d17710fa0fe26801a9) (`antigravity` / Gemini 4 Neon) — integration, packaging, developer scripts, CI, benchmarks, checkpoint, and commits/pushes.
 - Prior primary thread (`codex` / `gpt-6-astra`): [Plan macOS Computer Use Windows Port](t3-thread://v2/e10cde79-7c26-4cdd-94e7-dc4bcecb9fc8/b554c82e-5cc0-4eb9-be2c-44a561516f9e) — failed at 2026-12-16 02:09:37 UTC on verified Codex usage limit exhaustion; its 15-minute idle recovery schedule (`scheduled-task:9f1674c1-1381-4dcd-98d6-1e1f9b48cd4a`) is paused.
-- codex-3 / Astra 6.3: `clients/core`, Windows native source/tests; engine contract (active).
+- codex-3 / Astra 6.3: `clients/core`, Windows native source/tests; engine contract (**completed** at 2026-12-16 02:21:35 UTC; integrated and verified).
 - codex-4 / Astra 6.3: `clients/windows-desktop`; desktop contract (active).
 - codex-additional / Astra 6.3: Python source/tests and pyproject; Python contract (active).
 
@@ -16,12 +16,13 @@ Do not duplicate or interrupt healthy workers. Check worker completion via threa
 
 ## Verified progress
 
-- Public upstream baseline, port plan, offline benchmarks, developer scripts (`scripts/windows.ps1`), isolated native CI workflow (`windows-port.yml`), local benchmark fixture (`edfc6ee`, GitHub Actions run `49699465643` succeeded), hardened WiX 5 MSI packaging (`e6bd5f2`), and non-elevated MSI verifier (`22720c8`) pushed to `origin/main`.
+- Public upstream baseline, port plan, offline benchmarks, developer scripts (`scripts/windows.ps1`), isolated native CI workflow (`windows-port.yml`), local benchmark fixture (`edfc6ee`, GitHub Actions run `49699465643` succeeded), hardened WiX 5 MSI packaging (`e6bd5f2`), non-elevated MSI verifier (`22720c8`, `Windows port` run `49700263788` succeeded), and CI MSI checks (`9713f1a`) pushed to `origin/main`.
+- **Windows engine milestone (`codex-3`) integrated**: `clients/windows/src/desktop.rs` + `docs/WINDOWS_ENGINE_CONTRACT.md` (with `start_with_transport`, prompts, cancellation, app selection, typed events), expiring request-specific confirmations with replay protection, hardened input/foreground/held-input/capture/display/UIA security, and 5 opt-in native E2E tests (including same-name process occlusion + decoded JPEG pixels + process exit). Verified on Rust 1.98.1 (`cargo fmt --check`, `cargo clippy -- -D warnings`, all headless tests including offline Python desktop demo).
 - Standalone Python (`cpython-3.12.16+20261215-x86_64-pc-windows-msvc-install_only.tar.gz`) verified with `pywin32==312` in both isolated (`-I -B`) and standard (`-B`) modes after `compileall` and folder relocation.
 - WiX 5 `Freefall.wxs` verified with `verify-msi.ps1` for both CLI (`Desktop=0`) and Desktop (`Desktop=1`, including WebView2 runtime launch condition, Start Menu shortcut, and fork-distinct `UpgradeCode`).
 - Local benchmark fixture (`benchmarks/fixture.html`, `benchmarks/test_fixture.cjs`, `benchmarks/README.md`) verified with headless Edge/Playwright (`PASS: six fixture tasks and two negative outcomes; no agent scores recorded.`).
 - Offline benchmark suite: 9 unit tests passed; MSI/release-files pytest suite: 20 tests passed; CI policy checks (`pins`, `leaks`, `conflicts`, `workflows`): all OK.
-- Full GUI integration, worker merges, real full-payload MSI build/install verification, native capture/input E2E and live benchmarks await completion of the three active workers (`codex-3`, `codex-4`, `codex-additional`).
+- Desktop shell (`codex-4`) and Python portability (`codex-additional`) integration, full-payload MSI build/install verification, isolated native E2E confirmation on CI, and live benchmarks remain in progress.
 
 ## Continuity
 

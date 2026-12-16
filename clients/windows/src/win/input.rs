@@ -33,6 +33,24 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    owner: Option<HoldOwner>,
+}
+
+#[derive(Clone, Copy)]
+struct HoldOwner {
+    front: HWND,
+    process: TargetBinding,
+    screen: keys::VirtualScreen,
+    layout: HKL,
+}
+
+impl HoldOwner {
+    fn valid(&self) -> bool {
+        // SAFETY: plain queries, rechecking the foreground after the slower probes.
+        screen_and_layout() == (self.screen, self.layout)
+            && owned_by(self.front, self.process)
+            && unsafe { GetForegroundWindow() } == self.front
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -48,14 +66,20 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
 /// topmost window. Each candidate must belong to the target.
-fn focus_window(target: TargetBinding) -> Result<HWND, String> {
+fn top_window(target: TargetBinding) -> Result<HWND, String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
         .last()
         .map(|(h, _)| probe::hwnd(*h))
         .ok_or("off_target_window")?;
     // A Store app's input thread is its CoreWindow's, not the frame host's.
-    let top = probe::hwnd(probe::owner_of(top).1);
+    Ok(probe::hwnd(probe::owner_of(top).1))
+}
+
+fn focus_window(top: HWND, target: TargetBinding) -> Result<HWND, String> {
+    if !owned_by(top, target) {
+        return Err("off_target_window".into());
+    }
     // SAFETY: plain queries on a window of the target.
     unsafe {
         let thread = GetWindowThreadProcessId(top, None);
@@ -63,11 +87,10 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
-        let candidates = if GetGUIThreadInfo(thread, &mut gui).is_ok() {
-            [gui.hwndFocus, gui.hwndCaret, gui.hwndActive].map(|h| h.0 as isize)
-        } else {
-            [0; 3]
-        };
+        if thread == 0 || GetGUIThreadInfo(thread, &mut gui).is_err() {
+            return Err("off_target_window: cannot verify focus".into());
+        }
+        let candidates = [gui.hwndFocus, gui.hwndCaret, gui.hwndActive].map(|h| h.0 as isize);
         let h = probe::hwnd(winlist::first_window(&candidates, top.0 as isize));
         if !owned_by(h, target) {
             return Err("off_target_window".into());
@@ -76,15 +99,44 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
     }
 }
 
-fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
-    // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
-    unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
+fn check_stop(cancelled: &mut dyn FnMut() -> bool) -> Result<(), String> {
+    if cancelled() {
+        Err("input: cancelled".into())
+    } else {
+        Ok(())
+    }
 }
 
-fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
+fn background(
+    events: &[PlannedEvent],
+    target: TargetBinding,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
-    let mut focus: Option<HWND> = None;
+    let mut focus = None;
+    let mut key_window = || -> Result<HWND, String> {
+        if let Some((top, original)) = focus {
+            if focus_window(top, target)? != original {
+                return Err("off_target_window: focus changed".into());
+            }
+            return Ok(original);
+        }
+        let top = top_window(target)?;
+        let h = focus_window(top, target)?;
+        focus = Some((top, h));
+        Ok(h)
+    };
+    let mut pointer = None;
     for m in msgs {
+        check_stop(cancelled)?;
+        let mut post = |h: HWND, msg: u32, wparam: usize, lparam: isize| {
+            if !owned_by(h, target) {
+                return Err("off_target_window".into());
+            }
+            check_stop(cancelled)?;
+            // SAFETY: copies scalar arguments to a freshly verified target.
+            unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
+        };
         match m {
             Msg::Mouse { msg, x, y, wparam } => {
                 let screen = POINT {
@@ -98,10 +150,13 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 }
                 let mut client = screen;
                 // SAFETY: valid window and out pointer.
-                unsafe {
-                    let _ = ScreenToClient(h, &mut client);
+                if !unsafe { ScreenToClient(h, &mut client) }.as_bool() {
+                    return Err("input: cannot convert screen coordinates".into());
                 }
-                post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+                if *pointer.get_or_insert(h) != h {
+                    return Err("off_target_window: pointer target changed".into());
+                }
+                post(h, msg, wparam, background::checked_point(client.x, client.y)?)?;
             }
             Msg::Wheel { msg, x, y, delta } => {
                 let screen = POINT {
@@ -117,30 +172,28 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     h,
                     msg,
                     ((delta as u16) as usize) << 16,
-                    background::point_lparam(screen.x, screen.y),
+                    background::checked_point(screen.x, screen.y)?,
                 )?;
             }
             Msg::Key { msg, vk } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
+                let h = key_window()?;
                 // SAFETY: a pure mapping call.
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                 let extended = keys::EXTENDED_VKS.contains(&vk);
                 post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
             }
             Msg::Char { unit } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
+                let h = key_window()?;
                 post(h, background::WM_CHAR, unit as usize, 1)?;
             }
-            Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+            Msg::Sleep { ms } => keys::wait_checked(ms, &mut sleep, &mut || check_stop(cancelled))?,
         }
     }
     Ok("pid-events")
+}
+
+fn sleep(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
 }
 
 fn input(r: &Record) -> Option<INPUT> {
@@ -208,49 +261,75 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 }
 
 impl WinInput {
-    fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
-        // SAFETY: GetAsyncKeyState only reads key state.
-        keys::modifier_guard(
-            &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
-            &keys::held_vks(&self.held),
-        )?;
-        if let Some(target) = target {
-            // Private mode: the pointer and the keys stay on the bound app,
-            // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
-            keys::require_on_target(
-                events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
-                owned_by(front, target),
-            )?;
-        }
+    fn drive(
+        &mut self,
+        events: &[PlannedEvent],
+        target: Option<TargetBinding>,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<&'static str, String> {
+        self.validate_held()?;
+        // Pin the foreground window and process for this command. A focus
+        // change cannot redirect the rest of a shortcut or Unicode string.
+        // SAFETY: read-only foreground query.
+        let front = unsafe { GetForegroundWindow() };
+        let pid = probe::pid_of(front);
+        let identity = TargetBinding {
+            pid,
+            start_time: probe::start_time(pid).ok_or("off_target_window")?,
+        };
         let (screen, layout) = screen_and_layout();
-        keys::drive(
+        let owner = HoldOwner {
+            front,
+            process: identity,
+            screen,
+            layout,
+        };
+        let mut check = |batch: &[PlannedEvent], held: &Held| {
+            check_stop(cancelled)?;
+            // SAFETY: system queries only. No dispatch until every check succeeds.
+            keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held))?;
+            if let Some(target) = target {
+                let mut cursor = POINT::default();
+                // SAFETY: valid output pointer, fail closed on a locked desktop.
+                unsafe { GetCursorPos(&mut cursor) }.map_err(err("cursor"))?;
+                let on_target = |x: f64, y: f64| {
+                    // SAFETY: point query, then verify the complete process identity.
+                    owned_by(
+                        unsafe {
+                            WindowFromPoint(POINT {
+                                x: x.floor() as i32,
+                                y: y.floor() as i32,
+                            })
+                        },
+                        target,
+                    )
+                };
+                keys::require_on_target(
+                    batch,
+                    (cursor.x as f64, cursor.y as f64),
+                    &on_target,
+                    identity == target,
+                )?;
+                if target != identity {
+                    return Err("off_target_window: the target app is not in front".into());
+                }
+            }
+            if !owner.valid() {
+                return Err("off_target_window: foreground or layout changed".into());
+            }
+            check_stop(cancelled)
+        };
+        let result = keys::drive_checked(
             events,
             screen,
             &layout_fn(layout),
             &mut self.held,
             &mut send,
-            &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
-        )?;
+            &mut sleep,
+            &mut check,
+        );
+        self.owner = (!self.held.is_empty()).then_some(owner);
+        result?;
         Ok("hid-events")
     }
 }
@@ -266,9 +345,19 @@ impl Input for WinInput {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
+        self.post_checked(events, mode, target, &mut || false)
+    }
+
+    fn post_checked(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<&'static str, String> {
         match mode {
-            Mode::Background => background(events, target.ok_or("no_target_app")?),
-            Mode::Drive => self.drive(events, target),
+            Mode::Background => background(events, target.ok_or("no_target_app")?, cancelled),
+            Mode::Drive => self.drive(events, target, cancelled),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
     }
@@ -277,12 +366,24 @@ impl Input for WinInput {
         self.held.names()
     }
 
+    fn validate_held(&self) -> Result<(), String> {
+        if self.owner.is_some_and(|owner| !owner.valid()) {
+            return Err("off_target_window: focus or display changed while holding input".into());
+        }
+        Ok(())
+    }
+
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::release_records)
     }
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::let_go_records)
+        if self.validate_held().is_ok() {
+            self.release_with(keys::let_go_records)
+        } else {
+            // Never replay the old pointer position on a different foreground.
+            self.release_all()
+        }
     }
 }
 
@@ -294,13 +395,17 @@ impl WinInput {
             return Ok(Vec::new());
         }
         let names = self.held.names();
-        let (screen, layout) = screen_and_layout();
+        let (screen, layout) = self
+            .owner
+            .map(|o| (o.screen, o.layout))
+            .unwrap_or_else(screen_and_layout);
         let records = records_for(&self.held, screen, &layout_fn(layout));
-        // Forget them either way: retrying a blocked release would only repeat.
-        self.held.clear();
-        if send(&records) < records.len() {
+        // Leave failed releases tracked for the session's final cleanup.
+        if records.len() < names.len() || send(&records) < records.len() {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
+        self.held.clear();
+        self.owner = None;
         Ok(names)
     }
 }

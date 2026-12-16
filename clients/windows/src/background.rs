@@ -93,11 +93,12 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
             PlannedEvent::Scroll { dx, dy } => {
                 let (x, y) = at.ok_or("bad_command: no point for the scroll")?;
                 // Same signs as drive mode's SendInput records (keys::records).
-                for (msg, lines) in [(WM_MOUSEWHEEL, *dy), (WM_MOUSEHWHEEL, -*dx)] {
+                let range = "scroll distance exceeds the Windows wheel range";
+                for (msg, lines) in [(WM_MOUSEWHEEL, *dy), (WM_MOUSEHWHEEL, dx.checked_neg().ok_or(range)?)] {
                     if lines == 0 {
                         continue;
                     }
-                    let delta = lines * keys::WHEEL_DELTA;
+                    let delta = lines.checked_mul(keys::WHEEL_DELTA).ok_or(range)?;
                     let delta = i16::try_from(delta).map_err(|_| "scroll distance exceeds the Windows wheel range")?;
                     out.push(Msg::Wheel { msg, x, y, delta });
                 }
@@ -154,9 +155,25 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
     (((y as u16 as u32) << 16) | (x as u16 as u32)) as i32 as isize
 }
 
+/// Win32 packs each coordinate into 16 signed bits. Truncation would target
+/// a different pixel on a large virtual desktop.
+pub fn checked_point(x: i32, y: i32) -> Result<isize, String> {
+    if i16::try_from(x).is_err() || i16::try_from(y).is_err() {
+        return Err("input: window message point out of range".into());
+    }
+    Ok(point_lparam(x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinates_preserve_negative_pixels_and_reject_wrapping() {
+        assert_eq!(checked_point(-32768, 32767), Ok(point_lparam(-32768, 32767)));
+        assert!(checked_point(32768, 1).is_err());
+        assert!(checked_point(0, -32769).is_err());
+    }
 
     #[test]
     fn a_click_is_down_and_up_at_the_planned_point() {

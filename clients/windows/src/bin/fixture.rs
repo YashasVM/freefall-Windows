@@ -22,8 +22,8 @@ fn main() {
 mod app {
     use std::io::Write;
 
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, CreateSolidBrush, HBRUSH, UpdateWindow};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
@@ -111,12 +111,19 @@ mod app {
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = w!("FreefallFixture");
+            // Distinct pixel markers for two overlapping instances with the
+            // same executable name. Windows owns the registered class brush.
+            let background = match std::env::args().nth(1).as_deref() {
+                Some("--green") => CreateSolidBrush(COLORREF(0x00ff00)),
+                Some("--magenta") => CreateSolidBrush(COLORREF(0xff00ff)),
+                _ => HBRUSH((COLOR_WINDOW.0 + 1) as isize as *mut _),
+            };
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: instance.into(),
                 lpszClassName: class,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
-                hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as isize as *mut _),
+                hbrBackground: background,
                 ..Default::default()
             };
             RegisterClassW(&wc);
@@ -162,6 +169,7 @@ mod app {
                 [100, 110, 140, 34],
             )?;
             let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = UpdateWindow(hwnd);
             SetTimer(Some(hwnd), 1, LIFETIME_MS, None);
             println!("ready pid={}", std::process::id());
             let _ = std::io::stdout().flush();

@@ -207,6 +207,123 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
 }
 
 #[test]
+fn confirmations_are_one_shot_expiring_and_bound_to_the_live_session() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.cfg.confirm = ConfirmPolicy::Prompt;
+    let ask = |c: &mut Client<MemTransport>, b: &mut Brain, id: &str, seconds: f64| {
+        b.say(
+            ev::CONFIRM_REQUEST,
+            json!({"confirm_id":id, "summary":"Submit", "countdown_s":seconds}),
+        );
+        c.pump(T).unwrap();
+    };
+    ask(&mut c, &mut brain, "r1", 600.0);
+    assert_eq!(c.pending_confirmation().unwrap().countdown_s, 60.0);
+    assert!(!c.confirm("wrong", true).unwrap());
+    assert!(brain.idle());
+    assert!(c.confirm("r1", true).unwrap());
+    assert!(!c.confirm("r1", true).unwrap());
+    assert_eq!(
+        brain.expect(ev::CONFIRM_REPLY),
+        json!({"confirm_id":"r1","approved":true})
+    );
+    ask(&mut c, &mut brain, "r1", 5.0);
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
+    ask(&mut c, &mut brain, "r2", 0.005);
+    std::thread::sleep(Duration::from_millis(15));
+    c.pump(Duration::ZERO).unwrap();
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
+    assert!(!c.confirm("r2", true).unwrap());
+    ask(&mut c, &mut brain, "r3", 5.0);
+    c.cfg.mode = Mode::DryRun;
+    assert!(!c.confirm("r3", true).unwrap());
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
+    ask(&mut c, &mut brain, "r4", 5.0);
+    h.alive.borrow_mut().insert(APP.pid, APP.start_time + 1);
+    assert!(!c.confirm("r4", true).unwrap());
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
+    ask(&mut c, &mut brain, "r5", 5.0);
+    c.stop().unwrap();
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
+    assert!(c.pending_confirmation().is_none());
+    assert!(c.send_text("after stop").is_err());
+}
+
+#[test]
+fn confirmation_cannot_be_replayed_or_applied_after_denial() {
+    let (mut c, mut b, h) = session(Mode::Background, true);
+    c.cfg.confirm = ConfirmPolicy::Prompt;
+    c.capture_once().unwrap();
+    b.expect("media");
+    b.expect(ev::FRAME_META);
+    b.expect(ev::AX_ELEMENTS);
+    for (id, approved) in [("a", false), ("b", true)] {
+        let cmd_id = format!("command-{id}");
+        b.say(
+            ev::CONFIRM_REQUEST,
+            json!({"confirm_id":id, "cmd_id":cmd_id, "summary":"Save", "countdown_s":5}),
+        );
+        c.pump(T).unwrap();
+        assert!(c.confirm(id, approved).unwrap());
+        assert_eq!(b.expect(ev::CONFIRM_REPLY)["approved"], approved);
+        let batch = json!([{"cmd_id":cmd_id, "line":"press a", "frame_seq":1}]);
+        assert_eq!(command(&mut b, &mut c, batch.clone())[0]["ok"], approved);
+        assert_eq!(command(&mut b, &mut c, batch)[0]["ok"], false);
+    }
+    assert_eq!(h.posted.borrow().len(), 2, "one key-down and key-up");
+}
+
+#[test]
+fn confirmations_deny_on_conflict_cancellation_or_scope_change() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.cfg.confirm = ConfirmPolicy::Prompt;
+    let ask = |c: &mut Client<MemTransport>, b: &mut Brain, id: &str| {
+        b.say(
+            ev::CONFIRM_REQUEST,
+            json!({"confirm_id":id, "summary":"Save", "countdown_s":5}),
+        );
+        c.pump(T).unwrap();
+    };
+    ask(&mut c, &mut brain, "one");
+    ask(&mut c, &mut brain, "two");
+    for id in ["one", "two"] {
+        assert_eq!(
+            brain.expect(ev::CONFIRM_REPLY),
+            json!({"confirm_id":id,"approved":false})
+        );
+    }
+    assert!(c.pending_confirmation().is_none());
+    ask(&mut c, &mut brain, "three");
+    brain.say(ev::LABEL_UPDATED, json!({"label":"Paused"}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
+    ask(&mut c, &mut brain, "four");
+    c.cfg.scope = CaptureScope::FullScreen { display: 2 };
+    assert!(!c.confirm("four", true).unwrap());
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
+}
+
+#[test]
+fn mismatched_session_ids_never_dispatch() {
+    let (mut c, mut b, h) = session(Mode::Background, true);
+    b.0.send_text(encode(
+        ev::COMMANDS,
+        Some("wrong"),
+        0.0,
+        2,
+        &json!({"cmds":[{"cmd_id":"c1","line":"press a","frame_seq":1}]}),
+    ))
+    .unwrap();
+    assert!(c.pump(T).unwrap_err().contains("another session"));
+    assert!(h.posted.borrow().is_empty());
+    let (client, brain) = mem_pair();
+    let mut c = Client::new(ClientConfig::new("test"), client, fakes::backends(None).0);
+    let mut b = Brain(brain);
+    b.say(ev::SESSION_CREATED, json!({"session":"s_2","brain":"test"}));
+    assert!(c.start(T).unwrap_err().contains("handshake"));
+}
+
+#[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([
@@ -340,7 +457,7 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
     use freefall_client_core::backend::{Capture, Frame};
     use freefall_client_core::privacy::{CapturePlan, WindowInfo};
 
-    struct Screens(fakes::FakeCapture);
+    struct Screens(fakes::FakeCapture, std::rc::Rc<std::cell::Cell<f64>>);
 
     impl Capture for Screens {
         fn displays(&self) -> Vec<DisplayInfo> {
@@ -362,7 +479,7 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
         fn windows(&self) -> Vec<WindowInfo> {
             vec![WindowInfo {
                 owner: APP,
-                rect: [-1280.0, -200.0, 1280.0, 800.0],
+                rect: [self.1.get(), -200.0, 1280.0, 800.0],
                 on_screen: true,
             }]
         }
@@ -375,10 +492,14 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
     let (mut backends, h) = fakes::backends(Some(APP));
-    backends.capture = Box::new(Screens(fakes::FakeCapture {
-        owner: Some(APP),
-        ..Default::default()
-    }));
+    let window_x = std::rc::Rc::new(std::cell::Cell::new(-1280.0));
+    backends.capture = Box::new(Screens(
+        fakes::FakeCapture {
+            owner: Some(APP),
+            ..Default::default()
+        },
+        window_x.clone(),
+    ));
     let mut cfg = ClientConfig::new("freefall-windows/0.1");
     cfg.scope = CaptureScope::Private {
         display: 7,
@@ -401,6 +522,14 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
         json!([{"cmd_id": "p", "line": "click 10 10", "frame_seq": 1, "mode": "dry-run"}]),
     );
     assert_eq!(r[0]["observed"]["planned"][0], "mouse_move -1269.5 -189.5");
+    window_x.set(0.0);
+    let old_click = json!([{"cmd_id":"after-move","line":"click 10 10","frame_seq":1}]);
+    assert_eq!(
+        command(&mut brain, &mut c, old_click.clone())[0]["error"],
+        "stale_target"
+    );
+    window_x.set(-1280.0);
+    assert_eq!(command(&mut brain, &mut c, old_click)[0]["error"], "no_frame_mapping");
     assert!(h.posted.borrow().is_empty());
 }
 
@@ -419,7 +548,7 @@ fn session_create_carries_the_platform() {
     let (_, mut brain2) = {
         let (client_end, brain_end) = mem_pair();
         let mut b = Brain(brain_end);
-        b.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
+        b.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
         let mut c = Client::new(
             ClientConfig::new("freefall-test/0.1"),
             client_end,

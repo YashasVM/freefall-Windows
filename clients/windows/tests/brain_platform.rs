@@ -60,6 +60,45 @@ fn brain() -> Option<(Brain, String)> {
 }
 
 #[test]
+fn desktop_worker_completes_an_offline_python_demo() {
+    use freefall_windows::desktop::{self, Config, Event, Mode, Scope};
+
+    let Some((_brain, url)) = brain() else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = desktop::start(
+        Config {
+            brain: url,
+            mode: Mode::DryRun,
+            scope: Scope::Demo,
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut results = 0;
+    let mut task = None;
+    loop {
+        match rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("desktop demo timed out")
+        {
+            Event::Ready(_) => session.prompt("show me a dry run".into()).unwrap(),
+            Event::Task(t) if t.state == "active" => task = Some(t.task_id),
+            Event::Task(t) if task.as_ref() == Some(&t.task_id) && t.state == "done" => break,
+            Event::Result { ok: true, .. } => results += 1,
+            Event::Error(e) => panic!("desktop demo failed: {e}"),
+            Event::Stopped => panic!("desktop demo stopped before task completion"),
+            _ => {}
+        }
+    }
+    assert!(results > 0);
+    session.stop();
+    session.join().unwrap();
+}
+
+#[test]
 fn the_brain_plans_ctrl_for_the_windows_client() {
     let Some((_b, url)) = brain() else { return };
     let (backends, h) = fakes::backends(None);

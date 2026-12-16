@@ -6,8 +6,8 @@
 //! Also: a full-screen frame, and the hooks seeing Esc twice.
 //!
 //! These inject input and capture the screen, so they only run when
-//! FREEFALL_WINDOWS_E2E=1 (CI sets it) and FREEFALL_PYTHON points at a Python
-//! with the brain installed. Elsewhere they return at once.
+//! FREEFALL_WINDOWS_E2E=1 (CI sets it). Once opted in, the brain test requires
+//! FREEFALL_PYTHON to point at a Python with the brain installed.
 #![cfg(windows)]
 
 use std::cell::RefCell;
@@ -64,11 +64,9 @@ fn lines(child: &mut Child) -> Receiver<String> {
 }
 
 /// The real brain with the scripted fake model, reading its replies from `script`.
-fn brain(script: &PathBuf) -> Option<(Proc, String)> {
-    let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
-        eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
-        return None;
-    };
+fn brain(script: &PathBuf) -> (Proc, String) {
+    let python = std::env::var("FREEFALL_PYTHON")
+        .expect("FREEFALL_WINDOWS_E2E=1 requires FREEFALL_PYTHON with the brain installed");
     let root = repo();
     let data = root.join(".scratch").join("fake-brain-windows");
     std::fs::create_dir_all(&data).unwrap();
@@ -96,7 +94,7 @@ fn brain(script: &PathBuf) -> Option<(Proc, String)> {
         .strip_prefix("PORT ")
         .unwrap_or_else(|| panic!("fake brain said {line:?}"))
         .to_string();
-    Some((Proc(child), format!("ws://127.0.0.1:{port}/v1/session")))
+    (Proc(child), format!("ws://127.0.0.1:{port}/v1/session"))
 }
 
 struct Fixture {
@@ -106,7 +104,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    marked_fixture(&[])
+}
+
+fn marked_fixture(args: &[&str]) -> Fixture {
     let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -187,7 +190,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     let script = repo().join(".scratch").join("windows-e2e-script.txt");
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
     std::fs::write(&script, "done \"nothing yet\"\n").unwrap();
-    let Some((_brain, url)) = brain(&script) else { return };
+    let (_brain, url) = brain(&script);
     win::init().unwrap();
     let fx = fixture();
 
@@ -301,6 +304,85 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     );
     assert!(reads.borrow().iter().all(|r| *r == target));
     assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
+}
+
+#[test]
+fn private_pixels_stay_with_the_selected_instance_under_occlusion_and_exit() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+
+    win::init().unwrap();
+    let selected = marked_fixture(&["--green"]);
+    let binding = TargetBinding {
+        pid: selected.pid,
+        start_time: win::probe::start_time(selected.pid).unwrap(),
+    };
+    let mut b = win::backends(Some(binding)).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding,
+        name: "freefall-fixture".into(),
+    };
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let plan = privacy::plan_capture(&scope, bounds, &b.capture.windows()).unwrap();
+    let [left, top, width, height] = plan.keep.as_ref().unwrap()[0];
+    // Blank area well inside the window, away from the form and title.
+    let point = POINT {
+        x: (left + width * 0.75) as i32,
+        y: (top + height * 0.83) as i32,
+    };
+    let first = b.capture.grab(1, &plan).unwrap();
+    assert_green(&first);
+    let cover = marked_fixture(&["--magenta"]);
+    // SAFETY: a read-only hit test. Prove the foreign instance actually covers the pixel.
+    let hit = unsafe { WindowFromPoint(point) };
+    assert_eq!(win::probe::pid_of(hit), cover.pid, "occlusion precondition failed");
+    let second = b.capture.grab(1, &plan).unwrap();
+    assert_eq!(second.owner, Some(binding));
+    assert_green(&second);
+    drop(selected);
+    assert_eq!(win::probe::start_time(binding.pid), None);
+    assert!(
+        b.capture.grab(1, &plan).is_err(),
+        "no cached frame or same-name fallback"
+    );
+    assert!(privacy::plan_capture(&scope, bounds, &b.capture.windows()).is_err());
+}
+
+fn assert_green(frame: &Frame) {
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat24bppBGR, IWICImagingFactory, WICConvertBitmapSource,
+        WICDecodeMetadataCacheOnLoad,
+    };
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    // SAFETY: COM was initialized above. The JPEG buffer lives longer than
+    // the stream, and the output buffer spans the entire decoded image.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+        let stream = factory.CreateStream().unwrap();
+        stream.InitializeFromMemory(&frame.jpeg).unwrap();
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .unwrap();
+        let source = WICConvertBitmapSource(&GUID_WICPixelFormat24bppBGR, &decoder.GetFrame(0).unwrap()).unwrap();
+        let (mut width, mut height) = (0, 0);
+        source.GetSize(&mut width, &mut height).unwrap();
+        assert_eq!((width, height), (frame.width, frame.height));
+        let stride = 3 * width;
+        let mut pixels = vec![0; (stride * height) as usize];
+        source.CopyPixels(std::ptr::null(), stride, &mut pixels).unwrap();
+        let offset = ((height * 83 / 100) * stride + width * 3 / 4 * 3) as usize;
+        let pixel = &pixels[offset..offset + 3];
+        assert!(
+            pixel[1] > 160 && pixel[0] < 90 && pixel[2] < 90,
+            "wrong private marker: {pixel:?}"
+        );
+        assert!(pixels[..3].iter().all(|&v| v < 45), "private padding must be black");
+    }
 }
 
 #[test]

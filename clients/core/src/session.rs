@@ -5,7 +5,7 @@
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -15,9 +15,9 @@ use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, CapturePlan, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, StopToken, UserEvent};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -52,6 +52,14 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
+struct Pending {
+    request: ConfirmRequest,
+    deadline: Instant,
+    session: String,
+    mode: Mode,
+    scope: CaptureScope,
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -61,6 +69,7 @@ pub struct Client<T: Transport> {
     pub session: Option<String>,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
+    last_plan: Option<CapturePlan>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -72,7 +81,15 @@ pub struct Client<T: Transport> {
     wake: Option<Instant>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
-    stopped: bool,
+    stop: StopToken,
+    interrupted: Option<Decision>,
+    pending: Option<Pending>,
+    seen_requests: HashSet<String>,
+    guarded_commands: HashSet<String>,
+    approved_command: Option<Pending>,
+    active_task: Option<Value>,
+    /// None for protocol clients accepting externally started tasks.
+    local_prompt: Option<bool>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -96,6 +113,7 @@ impl<T: Transport> Client<T> {
             session: None,
             seq: 0,
             frames: VecDeque::new(),
+            last_plan: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -104,7 +122,14 @@ impl<T: Transport> Client<T> {
             queue: VecDeque::new(),
             wake: None,
             finished: Vec::new(),
-            stopped: false,
+            stop: StopToken::default(),
+            interrupted: None,
+            pending: None,
+            seen_requests: HashSet::new(),
+            guarded_commands: HashSet::new(),
+            approved_command: None,
+            active_task: None,
+            local_prompt: None,
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -118,7 +143,34 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn stopped(&self) -> bool {
-        self.stopped
+        self.stop.stopped()
+    }
+
+    pub fn with_stop_token(mut self, stop: StopToken) -> Self {
+        self.stop = stop;
+        self
+    }
+
+    /// Restrict a managed desktop session to tasks requested from its own UI.
+    pub fn require_local_prompt(mut self) -> Self {
+        self.local_prompt = Some(false);
+        self
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.stop.stop();
+        self.end_task()
+    }
+
+    fn end_task(&mut self) -> Result<(), String> {
+        self.queue.clear();
+        self.approved_command = None;
+        self.wake = None;
+        if self.active_task.take().is_some() && self.local_prompt.is_some() {
+            self.local_prompt = Some(false);
+        }
+        self.release_input();
+        self.deny_pending()
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -148,8 +200,7 @@ impl<T: Transport> Client<T> {
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
-            && let CaptureScope::Private { display, .. } = self.cfg.scope
-            && let Some(index) = displays.iter().position(|d| d.id == display)
+            && let Some(index) = displays.iter().position(|d| d.id == self.cfg.scope.display())
         {
             displays[..=index].rotate_right(1);
         }
@@ -171,7 +222,9 @@ impl<T: Transport> Client<T> {
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
+            self.stop.check()?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Some(BrainEvent::SessionCreated(c)) = self.pump(left.min(Duration::from_millis(50)))? {
                 return Ok(c);
             }
         }
@@ -179,21 +232,133 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
-        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+        self.stop.check()?;
+        self.deny_pending()?;
+        self.approved_command = None;
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))?;
+        if self.local_prompt.is_some() {
+            self.local_prompt = Some(true);
+        }
+        Ok(())
+    }
+
+    pub fn pending_confirmation(&self) -> Option<&ConfirmRequest> {
+        self.pending.as_ref().map(|p| &p.request)
+    }
+
+    fn reply(&mut self, confirm_id: String, approved: bool) -> Result<(), String> {
+        self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id, approved })
+    }
+
+    fn deny_pending(&mut self) -> Result<(), String> {
+        if let Some(p) = self.pending.take() {
+            self.reply(p.request.confirm_id, false)?;
+        }
+        Ok(())
+    }
+
+    fn request_confirmation(&mut self, request: &ConfirmRequest) -> Result<(), String> {
+        let id = &request.confirm_id;
+        let Some(session) = self.session.clone() else {
+            return Err("confirmation before session creation".into());
+        };
+        self.approved_command = None;
+        let new_command = if let Some(cmd) = &request.cmd_id {
+            if cmd.trim().is_empty() || cmd.len() > 256 || self.guarded_commands.len() >= 4096 {
+                return Err("invalid confirmation command id or session limit exceeded".into());
+            }
+            self.guarded_commands.insert(cmd.clone())
+        } else {
+            true
+        };
+        let new_id = !id.trim().is_empty()
+            && id.len() <= 256
+            && self.seen_requests.len() < 4096
+            && self.seen_requests.insert(id.clone());
+        // A duplicate cannot open a second dialog or reuse an earlier answer.
+        // A conflicting request is ambiguous. Deny both rather than replace one.
+        if let Some(p) = &self.pending {
+            let duplicate = p.request.confirm_id == *id;
+            self.deny_pending()?;
+            if !duplicate {
+                self.reply(id.clone(), false)?;
+            }
+            return Ok(());
+        }
+        if self.cfg.confirm != ConfirmPolicy::Prompt
+            || self.stopped()
+            || !new_id
+            || !new_command
+            || request.summary.trim().is_empty()
+            || request.summary.chars().count() > 4096
+            || !request.countdown_s.is_finite()
+            || request.countdown_s <= 0.0
+        {
+            return self.reply(id.clone(), false);
+        }
+        let mut request = request.clone();
+        request.countdown_s = request.countdown_s.min(60.0);
+        self.pending = Some(Pending {
+            deadline: Instant::now() + Duration::from_secs_f64(request.countdown_s),
+            request,
+            session,
+            mode: self.cfg.mode,
+            scope: self.cfg.scope.clone(),
+        });
+        Ok(())
+    }
+
+    /// True if a live request matched. A mismatch leaves the actual request
+    /// pending. A stale request is always answered with a denial.
+    pub fn confirm(&mut self, id: &str, approved: bool) -> Result<bool, String> {
+        let Some(p) = self.pending.as_ref().filter(|p| p.request.confirm_id == id) else {
+            return Ok(false);
+        };
+        let valid = self.live_request(p);
+        let pending = self.pending.take();
+        self.reply(id.to_string(), approved && valid)?;
+        if approved && valid {
+            self.approved_command = pending.filter(|p| p.request.cmd_id.is_some());
+        }
+        Ok(valid)
+    }
+
+    fn live_request(&self, p: &Pending) -> bool {
+        self.cfg.confirm == ConfirmPolicy::Prompt
+            && self.cfg.mode == p.mode
+            && self.cfg.scope == p.scope
+            && self.session.as_ref() == Some(&p.session)
+            && self.guard.tripped().is_none()
+            && self.b.capture.validate_layout().is_ok()
+            && self
+                .binding()
+                .is_none_or(|t| self.b.probe.start_time(t.pid) == Some(t.start_time))
+            && !self.stopped()
+            && Instant::now() < p.deadline
+    }
+
+    fn invalidate_observations(&mut self) {
+        self.frames.clear();
+        self.last_plan = None;
+        self.tables.clear();
+        self.last_table = None;
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
-        if self.stopped || self.guard.tripped().is_some() {
+        if self.stopped() || self.guard.tripped().is_some() {
             return Ok(false);
         }
+        self.b.capture.validate_layout()?;
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
         let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
+                self.invalidate_observations();
+                self.release_input();
                 self.log.push(format!("no frame: {why:?}"));
                 return Ok(false);
             }
@@ -202,7 +367,10 @@ impl<T: Transport> Client<T> {
         // was posted before this instant and none during the grab.
         let captured = self.now();
         let frame = self.b.capture.grab(display, &plan)?;
+        self.stop.check()?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
+            self.invalidate_observations();
+            self.release_input();
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
@@ -225,6 +393,10 @@ impl<T: Transport> Client<T> {
             captured: Some(captured),
         };
         self.send(ev::FRAME_META, &meta)?;
+        if self.last_plan.as_ref() != Some(&plan) || self.frames.back().is_some_and(|(_, m)| m.frame != size) {
+            self.invalidate_observations();
+        }
+        self.last_plan = Some(plan.clone());
         self.frames.push_back((
             seq,
             Mapping {
@@ -243,6 +415,7 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        self.stop.check()?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -285,53 +458,72 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
-        let text = match self.t.recv(timeout)? {
+        let timeout = self.pending.as_ref().map_or(timeout, |p| timeout.min(left(p.deadline)));
+        let incoming = self.t.recv(timeout)?;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| self.stopped() || Instant::now() >= p.deadline)
+        {
+            self.deny_pending()?;
+        }
+        let text = match incoming {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
             Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
-        let event = BrainEvent::parse(&text)?;
+        let (session, event) = BrainEvent::decode(&text)?;
+        match (&self.session, &event) {
+            (None, BrainEvent::SessionCreated(c)) if !c.session.is_empty() && session.as_ref() == Some(&c.session) => {}
+            (None, BrainEvent::Error(e)) => return Err(format!("brain: {}", e.code)),
+            (None, _) | (Some(_), BrainEvent::SessionCreated(_)) => return Err("invalid session handshake".into()),
+            (Some(_), _) if session != self.session => return Err("brain event belongs to another session".into()),
+            _ => {}
+        }
         self.handle(&event)?;
         Ok(Some(event))
     }
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
+        if self.local_prompt == Some(false)
+            && matches!(
+                event,
+                BrainEvent::Commands(_) | BrainEvent::ConfirmRequest(_) | BrainEvent::AxQuery(_)
+            )
+        {
+            return Err("unsolicited action outside a desktop request".into());
+        }
         match event {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
-                    self.queue.clear();
-                    self.wake = None;
-                    self.release_input();
+                    self.end_task()?;
                 }
                 self.labels.push(l.label.clone());
             }
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Error(e) => {
+                self.end_task()?;
+                if self.local_prompt.is_some() {
+                    self.local_prompt = Some(false);
+                }
+                self.log.push(format!("brain error {}: {}", e.code, e.message));
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
-            BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
-            }
+            BrainEvent::ConfirmRequest(r) => self.request_confirmation(r)?,
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
+                    (Some(target), Some(m)) if !self.stopped() && self.guard.tripped().is_none() => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                        self.stop.check()?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
                     }
                     _ => (Vec::new(), None),
@@ -350,7 +542,19 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(t) if t.state == "active" => {
+                if self.active_task.as_ref().is_some_and(|id| *id != t.task_id) {
+                    self.end_task()?;
+                }
+                self.active_task = Some(t.task_id.clone());
+            }
+            BrainEvent::TaskUpdated(t)
+                if matches!(t.state.as_str(), "done" | "stopped")
+                    && self.active_task.as_ref().is_none_or(|id| *id == t.task_id) =>
+            {
+                self.end_task()?
+            }
+            BrainEvent::TaskUpdated(_) | BrainEvent::Draw(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -365,7 +569,7 @@ impl<T: Transport> Client<T> {
                 break;
             }
             if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
-                && !self.stopped
+                && !self.stopped()
             {
                 let now = Instant::now();
                 if now < *self.wake.get_or_insert(now + Duration::from_millis(ms)) {
@@ -374,6 +578,10 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            if let Some(d) = self.interrupted.take() {
+                self.interrupt(d)?;
+                break;
+            }
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -391,6 +599,9 @@ impl<T: Transport> Client<T> {
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
         let outcome = self.run(c);
+        if outcome.is_err() && !self.b.input.held().is_empty() {
+            self.release_input();
+        }
         let at = self.now();
         match outcome {
             Ok(observed) => CommandResult {
@@ -411,8 +622,19 @@ impl<T: Transport> Client<T> {
     }
 
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
-        if self.stopped {
+        if self.stopped() {
             return Err("bad_command: stopped by the user".into());
+        }
+        if self.pending.is_some() {
+            return Err("bad_command: confirmation pending".into());
+        }
+        if self.guarded_commands.contains(&c.cmd_id)
+            && !self
+                .approved_command
+                .take()
+                .is_some_and(|p| p.request.cmd_id.as_ref() == Some(&c.cmd_id) && self.live_request(&p))
+        {
+            return Err("bad_command: missing or expired approval".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
@@ -420,6 +642,12 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        self.b.capture.validate_layout()?;
+        if self.guard.tripped().is_some()
+            || target.is_some_and(|t| self.b.probe.start_time(t.pid) != Some(t.start_time))
+        {
+            return Err("stale_target".into());
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -442,11 +670,32 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        if target.is_some() && line.point().is_some() {
+            let display = self.cfg.scope.display();
+            let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
+            let plan = privacy::plan_capture(&self.cfg.scope, bounds, &self.b.capture.windows());
+            if plan.as_ref().ok() != self.last_plan.as_ref() {
+                self.invalidate_observations();
+                return Err("stale_target".into());
+            }
+        }
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
+        let mode = self.cfg.mode;
+        let mut cancelled = || {
+            if let Some(monitor) = &mut self.monitor {
+                for event in monitor() {
+                    let decision = self.arbiter.observe(event, mode == Mode::Drive);
+                    if decision != Decision::Ignore && self.interrupted != Some(Decision::KillAll) {
+                        self.interrupted = Some(decision);
+                    }
+                }
+            }
+            self.stop.stopped() || self.interrupted.is_some()
+        };
+        match self.b.input.post_checked(&events, mode, target, &mut cancelled) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
@@ -494,6 +743,16 @@ impl<T: Transport> Client<T> {
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
+        if !self.b.input.held().is_empty()
+            && let Err(error) = self
+                .b
+                .input
+                .validate_held()
+                .and_then(|_| self.b.capture.validate_layout())
+        {
+            self.stop()?;
+            return Err(error);
+        }
         let events = match self.monitor.as_mut() {
             Some(m) => m(),
             None => return Ok(Decision::Ignore),
@@ -578,6 +837,7 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
+        self.stop.check()?;
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
     }
@@ -593,15 +853,21 @@ impl<T: Transport> Client<T> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
+        self.interrupt(d)
+    }
+
+    fn interrupt(&mut self, d: Decision) -> Result<Decision, String> {
         let scope = match d {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
-                self.stopped = true;
+                self.stop.stop();
                 NackScope::Escape
             }
         };
         let released = self.release_input();
+        self.approved_command = None;
+        self.deny_pending()?;
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();

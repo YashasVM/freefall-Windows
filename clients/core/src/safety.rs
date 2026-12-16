@@ -126,12 +126,35 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// A headless client denies every request. Interactive clients must answer
+/// each pending request separately before its deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
-    Approve,
+    Prompt,
+}
+
+/// Shared with backend workers. A stopped session can never be resumed.
+#[derive(Clone, Default)]
+pub struct StopToken(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl StopToken {
+    pub fn stop(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if self.stopped() {
+            Err("session stopped".into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

@@ -21,6 +21,7 @@
 //! (checked from a Mac with `make check-windows`).
 
 pub mod background;
+pub mod desktop;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
@@ -76,8 +77,9 @@ pub fn main() -> i32 {
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target)?;
-    let monitor = win::monitor::Monitor::start()?;
+    let stop = freefall_client_core::safety::StopToken::default();
+    let backends = win::backends_with_stop(target, stop.clone())?;
+    let monitor = win::monitor::Monitor::start_with_stop(stop)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
