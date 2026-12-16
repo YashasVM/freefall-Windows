@@ -118,8 +118,38 @@ try {
       & $py -I -B -c "import sounddevice, onnxruntime, onnx_asr; print('MSI local speech OK')"
       if ($LASTEXITCODE -ne 0) { throw 'extracted MSI local speech import failed' }
     }
-    & $cliExe.FullName --help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'extracted MSI freefall-windows.exe --help failed' }
+    $usage = (& $cliExe.FullName --help 2>&1 | Out-String)
+    if (($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 2) -or ($usage -notmatch 'usage:')) {
+      throw "extracted MSI freefall-windows.exe --help failed (exit $LASTEXITCODE): $usage"
+    }
+    # Run an offline end-to-end check between the extracted bundled brain and extracted CLI.
+    $brainLog = Join-Path $extractRoot 'brain.log'
+    $brainErr = Join-Path $extractRoot 'brain.err'
+    $brainProc = Start-Process -FilePath $py -ArgumentList @('-B', '-m', 'freefall.cli', 'serve', '--host', '127.0.0.1', '--port', '0', '--provider', 'fake:demo', '--decider', 'local') -NoNewWindow -PassThru -RedirectStandardOutput $brainLog -RedirectStandardError $brainErr
+    try {
+      $wsUrl = ''
+      $deadline = (Get-Date).AddSeconds(20)
+      while ((Get-Date) -lt $deadline) {
+        if (Test-Path -LiteralPath $brainLog) {
+          $content = Get-Content -LiteralPath $brainLog -Raw -ErrorAction SilentlyContinue
+          if ($content -match '(ws://127\.0\.0\.1:\d+/v1/session)') {
+            $wsUrl = $Matches[1]
+            break
+          }
+        }
+        if ($brainProc.HasExited) {
+          $errText = if (Test-Path -LiteralPath $brainErr) { Get-Content -LiteralPath $brainErr -Raw } else { '' }
+          throw "extracted MSI brain exited early ($($brainProc.ExitCode)): $errText"
+        }
+        Start-Sleep -Milliseconds 150
+      }
+      if (-not $wsUrl) { throw 'timed out waiting for extracted MSI brain to listen' }
+      & $cliExe.FullName --fake --brain $wsUrl --mode dry-run --text 'show me a dry run' --seconds 15 | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "extracted MSI fake-brain E2E dry-run failed (exit $LASTEXITCODE)" }
+      Write-Host "MSI extracted brain + CLI fake dry-run OK ($wsUrl)"
+    } finally {
+      if (-not $brainProc.HasExited) { Stop-Process -Id $brainProc.Id -Force -ErrorAction SilentlyContinue }
+    }
   }
 
   Write-Host "MSI verification PASSED: $ResolvedMsi (ProductVersion=$($props['ProductVersion']), Desktop=$([bool]$ExpectDesktop), MetadataOnly=$([bool]$MetadataOnly))"

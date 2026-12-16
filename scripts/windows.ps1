@@ -79,11 +79,18 @@ try {
       } finally { Pop-Location }
     }
     'desktop-test' {
+      $PriorDesktopPython = $env:FREEFALL_DESKTOP_PYTHON
       Push-Location -LiteralPath (Join-Path $Root 'clients\windows-desktop')
       try {
+        $env:FREEFALL_DESKTOP_PYTHON = $Python
         Invoke-Checked npm.cmd @('run', 'build')
-        Invoke-Checked cargo @('test', '--locked')
-      } finally { Pop-Location }
+        Invoke-Checked npm.cmd @('test')
+        Invoke-Checked cargo @('clippy', '--all-targets', '--locked', '--', '-D', 'warnings')
+        Invoke-Checked cargo @('test', '--locked', '--', '--include-ignored', '--test-threads=1')
+      } finally {
+        $env:FREEFALL_DESKTOP_PYTHON = $PriorDesktopPython
+        Pop-Location
+      }
     }
     'fixture-test' {
       $NodeModules = Join-Path $Root '.tools\browser-tests\node_modules'

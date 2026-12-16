@@ -1,0 +1,70 @@
+﻿{
+  "protocol": "freefall-offline-v1",
+  "label": "windows-port-integrated",
+  "source": "freefall",
+  "recorded_at": "2026-12-16T02:36:59.794663+00:00",
+  "head": "0d372242494827934c7b267e59c68b15dd874e01",
+  "source_tree": "4412b8433e008da400a60195e420c7253e6252f3",
+  "upstream_main": "736c8378bb37fabd003f4554ce3ec6a4c71f6af8",
+  "source_status": "",
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+    "python": "3.12.16 (main, Nov 11 2026, 00:20:04) [MSC v.1944 64 bit (AMD64)]"
+  },
+  "settings": {
+    "runs": 50,
+    "warmup": 5,
+    "batch": 100,
+    "pace_ms": 5
+  },
+  "metrics": {
+    "first_command_ms": {
+      "median": 5.5947,
+      "p95": 5.79942
+    },
+    "complete_ms": {
+      "median": 20.5591,
+      "p95": 20.78667
+    },
+    "lead_ms": {
+      "median": 14.9363,
+      "p95": 15.31274
+    },
+    "instant_us": {
+      "median": 4.1295,
+      "p95": 4.36375
+    },
+    "parse_and_map_us": {
+      "median": 8.439499999999999,
+      "p95": 8.98585
+    }
+  },
+  "change_percent": {
+    "first_command_ms": {
+      "median": -0.5669498453773195,
+      "p95": 0.14487923564546296
+    },
+    "complete_ms": {
+      "median": 0.2291330482983244,
+      "p95": 0.5148402820088859
+    },
+    "lead_ms": {
+      "median": 0.5263122471917603,
+      "p95": 0.49849755050030997
+    },
+    "instant_us": {
+      "median": 0.1697998787143644,
+      "p95": -3.345663152299118
+    },
+    "parse_and_map_us": {
+      "median": -2.765136240566876,
+      "p95": -6.907465346124365
+    }
+  },
+  "baseline": {
+    "label": "windows-initial-upstream-code",
+    "head": "b673fc366947eae922363b72db953926d19a16b3",
+    "source_status": ""
+  }
+}
