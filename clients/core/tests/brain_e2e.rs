@@ -48,6 +48,10 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
+    scripted_brain(None)
+}
+
+fn scripted_brain(script: Option<&str>) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -55,8 +59,15 @@ fn brain() -> Option<FakeBrain> {
     let root = repo();
     let data = root.join(".scratch/fake-brain");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
-        .arg(root.join("clients/scripts/fake_brain.py"))
+    let mut cmd = Command::new(python);
+    cmd.arg(root.join("clients/scripts/fake_brain.py"));
+    if let Some(text) = script {
+        let file = data.join(format!("guide-{}.txt", std::process::id()));
+        std::fs::write(&file, text).unwrap();
+        cmd.args(["--provider", "fake:scripted"])
+            .env("FREEFALL_FAKE_SCRIPT_FILE", file);
+    }
+    let mut child = cmd
         .arg("--data-dir")
         .arg(&data)
         .current_dir(&root)
@@ -259,4 +270,70 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+#[test]
+fn private_guide_receives_real_brain_shapes_without_input() {
+    use freefall_client_core::draw::{Drawing, Feedback, Overlay, Shape};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    struct Screen(Rc<RefCell<Vec<Drawing>>>);
+    impl Overlay for Screen {
+        fn draw(&mut self, d: Drawing) -> Result<(), String> {
+            self.0.borrow_mut().push(d);
+            Ok(())
+        }
+        fn clear_user(&mut self) -> Result<(), String> {
+            self.0.borrow_mut().clear();
+            Ok(())
+        }
+        fn feedback(&mut self) -> Result<Vec<Feedback>, String> {
+            Ok(Vec::new())
+        }
+    }
+    let Some(b) = scripted_brain(Some(concat!(
+        "point #1 \"Search\"\n",
+        "box #1 \"Start here\" @search keep blue\n",
+        "pen 90 95 10 10 20 0 speed=slow\n",
+        "answer \"Click Search to start.\"\n",
+        "done \"Explained\"\n",
+    ))) else {
+        return;
+    };
+    let (backends, h) = fakes::backends(Some(APP));
+    h.tree.borrow_mut().push(AxNode {
+        role: "button".into(),
+        title: Some("Search".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 300, 80, 30],
+        ..Default::default()
+    });
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let marks = Rc::new(RefCell::new(Vec::new()));
+    let mut c = Client::new(cfg, t, backends)
+        .with_overlay(Box::new(Screen(marks.clone())))
+        .unwrap();
+    c.start(Duration::from_secs(5)).unwrap();
+    run_demo(&mut c);
+    assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
+    let marks = marks.borrow();
+    let seen = marks.iter().map(|d| d.spec.shape).collect::<Vec<_>>();
+    assert_eq!(
+        seen,
+        [Shape::Point, Shape::Box, Shape::Pen, Shape::Answer],
+        "{:?}",
+        c.log
+    );
+    assert_eq!(marks[1].spec.id.as_deref(), Some("search"));
+    assert!(marks[1].spec.keep);
+    assert_eq!(marks[0].place.rect, marks[1].place.rect);
+    assert!(h.posted.borrow().is_empty() && h.acted.borrow().is_empty());
 }

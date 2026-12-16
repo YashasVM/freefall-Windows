@@ -25,6 +25,7 @@ pub mod desktop;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+mod launch;
 pub mod uia;
 pub mod winlist;
 

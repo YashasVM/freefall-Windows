@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::draw::{Drawing, Overlay, Placement, Spec};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -94,6 +95,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    overlay: Option<Box<dyn Overlay>>,
+    draw_paused: bool,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -131,6 +134,8 @@ impl<T: Transport> Client<T> {
             active_task: None,
             local_prompt: None,
             monitor: None,
+            overlay: None,
+            draw_paused: false,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -159,7 +164,34 @@ impl<T: Transport> Client<T> {
 
     pub fn stop(&mut self) -> Result<(), String> {
         self.stop.stop();
-        self.end_task()
+        let result = self.end_task();
+        self.overlay = None;
+        result
+    }
+
+    pub fn with_overlay(mut self, overlay: Box<dyn Overlay>) -> Result<Self, String> {
+        if self.session.is_some() || self.binding().is_none() {
+            return Err("a drawing overlay requires a new private session".into());
+        }
+        self.overlay = Some(overlay);
+        Ok(self)
+    }
+
+    pub fn clear_drawings(&mut self) -> Result<(), String> {
+        self.overlay.as_mut().ok_or("drawing is disabled")?.clear_user()?;
+        self.draw_feedback()
+    }
+
+    pub fn set_drawing_paused(&mut self, paused: bool) -> Result<(), String> {
+        if self.draw_paused == paused {
+            return Ok(());
+        }
+        if paused {
+            self.clear_drawings()?;
+        }
+        self.draw_paused = paused;
+        let kind = if paused { "paused" } else { "resumed" };
+        self.send(ev::DRAW_EVENT, &json!({"kind":kind,"by":"user"}))
     }
 
     fn end_task(&mut self) -> Result<(), String> {
@@ -196,6 +228,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+            if self.overlay.is_some() {
+                capabilities.push(CAPABILITIES[2].to_string());
+            }
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -462,6 +497,7 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.draw_feedback()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let timeout = self.pending.as_ref().map_or(timeout, |p| timeout.min(left(p.deadline)));
@@ -560,7 +596,30 @@ impl<T: Transport> Client<T> {
             {
                 self.end_task()?
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Draw(_) | BrainEvent::Other(_) => {}
+            BrainEvent::Draw(ink) if self.overlay.is_some() => {
+                // Legacy ink has no command id to acknowledge. Never retry it
+                // on another display or with stale coordinates.
+                let spec = Spec::ink(ink)?;
+                let seq = self.frames.back().map(|f| f.0);
+                if let Err(e) = self.draw(spec, seq, None) {
+                    self.log.push(format!("ink skipped: {e}"));
+                }
+            }
+            BrainEvent::Safety(s)
+                if self.overlay.is_some() && !self.draw_paused && self.local_prompt != Some(false) =>
+            {
+                if s.withdrawn || s.outcome.as_deref() == Some("block") {
+                    self.overlay.as_mut().unwrap().preview(&s.cmd_id, None);
+                } else if let Some(target) = s.target
+                    && target.display.is_none_or(|id| id == self.cfg.scope.display())
+                    && let Ok(m) = self.mapping(s.frame_seq)
+                    && let Ok((x, y)) = m.to_global(target.x.floor() as i64, target.y.floor() as i64)
+                    && self.validate_crop().is_ok()
+                {
+                    self.overlay.as_mut().unwrap().preview(&s.cmd_id, Some([x, y]));
+                }
+            }
+            BrainEvent::TaskUpdated(_) | BrainEvent::Draw(_) | BrainEvent::Other(_) | BrainEvent::Safety(_) => {}
         }
         Ok(())
     }
@@ -643,6 +702,12 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: missing or expired approval".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Draw(spec) = line {
+            if c.mode.is_some_and(|m| m != self.cfg.mode) {
+                return Err("bad_command: drawing mode mismatch".into());
+            }
+            return self.draw(spec, c.frame_seq.or(c.seq), c.element.as_ref());
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -668,31 +733,21 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = self.mapping(c.frame_seq.or(c.seq))?;
         let events = plan::plan(&line, &mapping)?;
         if target.is_some() && line.point().is_some() {
-            let display = self.cfg.scope.display();
-            let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
-            let plan = privacy::plan_capture(&self.cfg.scope, bounds, &self.b.capture.windows());
-            if plan.as_ref().ok() != self.last_plan.as_ref() {
-                self.invalidate_observations();
-                return Err("stale_target".into());
-            }
+            self.validate_crop()?;
         }
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
         let mode = self.cfg.mode;
+        let mut user_escape = false;
         let mut cancelled = || {
             if let Some(monitor) = &mut self.monitor {
                 for event in monitor() {
+                    user_escape |= is_user_escape(event);
                     let decision = self.arbiter.observe(event, mode == Mode::Drive);
                     if decision != Decision::Ignore && self.interrupted != Some(Decision::KillAll) {
                         self.interrupted = Some(decision);
@@ -701,7 +756,7 @@ impl<T: Transport> Client<T> {
             }
             self.stop.stopped() || self.interrupted.is_some()
         };
-        match self.b.input.post_checked(&events, mode, target, &mut cancelled) {
+        let result = match self.b.input.post_checked(&events, mode, target, &mut cancelled) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
@@ -712,7 +767,74 @@ impl<T: Transport> Client<T> {
                 }
                 Err(e)
             }
+        };
+        if user_escape && self.overlay.is_some() && self.interrupted.is_none() && !self.stopped() {
+            self.clear_drawings()?;
         }
+        result
+    }
+
+    fn mapping(&self, seq: Option<u32>) -> Result<Mapping, String> {
+        self.frames
+            .iter()
+            .find(|(s, _)| Some(*s) == seq)
+            .map(|(_, m)| *m)
+            .ok_or_else(|| "no_frame_mapping".into())
+    }
+
+    fn validate_crop(&mut self) -> Result<(), String> {
+        self.b.capture.validate_layout()?;
+        let display = self.cfg.scope.display();
+        let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
+        let plan = privacy::plan_capture(&self.cfg.scope, bounds, &self.b.capture.windows());
+        if plan.as_ref().ok() != self.last_plan.as_ref() || plan.is_err() {
+            self.invalidate_observations();
+            return Err("stale_target".into());
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self, spec: Spec, seq: Option<u32>, reference: Option<&ElementRef>) -> Result<Value, String> {
+        if self.overlay.is_none() || self.draw_paused {
+            return Err("draw_paused: drawing is disabled".into());
+        }
+        let target = self.binding().ok_or("no_target_app")?;
+        let mut element = None;
+        let place = if spec.needs_frame() {
+            let m = self.mapping(seq)?;
+            if self.guard.tripped().is_some() || self.b.probe.start_time(target.pid) != Some(target.start_time) {
+                return Err("stale_target".into());
+            }
+            if let Some(n) = spec.element {
+                let mut el = self.current_element(target, reference, n)?;
+                el.value = None;
+                element = Some(el);
+            } else if reference.is_some() {
+                return Err("bad_command: unexpected element reference".into());
+            }
+            self.validate_crop()?;
+            spec.place(m, element.as_ref())?
+        } else {
+            Placement::default()
+        };
+        self.stop.check()?;
+        self.overlay.as_mut().unwrap().draw(Drawing { spec, place, element })?;
+        Ok(json!({"via":"overlay"}))
+    }
+
+    fn draw_feedback(&mut self) -> Result<(), String> {
+        if self.session.is_some()
+            && !self.stopped()
+            && let Some(overlay) = self.overlay.as_mut()
+        {
+            for event in overlay.feedback()? {
+                self.send(
+                    ev::DRAW_EVENT,
+                    &json!({"kind":event.kind,"by":event.by,"ids":event.ids}),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop
@@ -775,10 +897,13 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
+    /// that app (`Notepad` is `notepad.exe`). No model-controlled path,
+    /// app name or command line is ever handed to an OS launcher.
     fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+        let app = |s: &str| {
+            let lower = s.trim().to_lowercase();
+            lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+        };
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
         {
@@ -787,16 +912,30 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let via = self
+            .b
+            .input
+            .ensure_open(self.binding().ok_or("no_target_app")?, self.cfg.mode)?;
+        Ok(json!({"via":via}))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let target = self.binding().ok_or("no_target_app")?;
-        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
             _ => unreachable!(),
         };
+        let current = self.current_element(target, c.element.as_ref(), n)?;
+        self.act_on(target, current, n, line)
+    }
+
+    fn current_element(
+        &mut self,
+        target: TargetBinding,
+        reference: Option<&ElementRef>,
+        n: u32,
+    ) -> Result<AxElement, String> {
+        let r = reference.ok_or("bad_command: element line without a table")?;
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
@@ -824,7 +963,12 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let mut current = now.into_iter().find(same).ok_or("stale_target")?;
+        current.n = Some(n);
+        Ok(current)
+    }
+
+    fn act_on(&mut self, target: TargetBinding, current: AxElement, n: u32, line: &Line) -> Result<Value, String> {
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -860,7 +1004,12 @@ impl<T: Transport> Client<T> {
         let managed_drive = self.cfg.mode == Mode::Drive && self.local_prompt == Some(true) && self.pending.is_none();
         let busy = interrupts && (managed_drive || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
-        self.interrupt(d)
+        // Release any held input before waiting on the overlay or transport.
+        self.interrupt(d)?;
+        if is_user_escape(e) && self.overlay.is_some() && !self.stopped() {
+            self.clear_drawings()?;
+        }
+        Ok(d)
     }
 
     fn interrupt(&mut self, d: Decision) -> Result<Decision, String> {
@@ -915,6 +1064,10 @@ impl<T: Transport> Client<T> {
         };
         self.send(ev::CLIENT_STATE, &state)
     }
+}
+
+fn is_user_escape(e: UserEvent) -> bool {
+    e.tag != safety::EVENT_TAG && matches!(e.kind, safety::UserEventKind::KeyDown { escape: true })
 }
 
 /// Exit, an error or a panic: never leave a key or button down.

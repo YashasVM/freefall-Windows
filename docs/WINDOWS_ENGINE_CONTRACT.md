@@ -8,6 +8,7 @@ mode or scope. Never accept an arbitrary URL or process binding from the webview
 
 ```rust
 pub fn apps() -> Vec<App>;
+pub fn open_local(name: &str) -> Result<(), String>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App { pub name: String, pub pid: u32, pub start_time: u64 }
 #[derive(Clone, Debug)]
@@ -31,6 +32,8 @@ pub fn start_with_options<T: freefall_client_core::transport::Transport + Send +
 impl Session {
     pub fn prompt(&self, text: String) -> Result<(), String>;
     pub fn confirm(&self, confirm_id: String, approved: bool) -> Result<(), String>;
+    pub fn set_drawing_paused(&self, paused: bool) -> Result<(), String>;
+    pub fn clear_drawings(&self) -> Result<(), String>;
     pub fn stop(&self);
     pub fn is_finished(&self) -> bool;
     pub fn join(self) -> Result<(), String>;
@@ -98,6 +101,50 @@ Keep the session alive after a completed Guide task for reading time (for
 example eight seconds with Stop available). Stop and join remove all marks.
 The worker does not stream new observations while idle. Displaying legacy
 Event::Draw text in the shell is optional.
+Pause clears marks, sends a pause event and rejects drawings until resumed.
+Clear and single Escape remove current marks. These controls are meaningful
+only when overlays were enabled at start. Leave Drive controls in the tray
+or stop Drive before activating the shell.
+
+## What is drawn
+
+Private sessions with overlays negotiate `draw`. They omit `draw.visible`.
+Coordinates refer to the named frame and its original crop. The engine
+rejects missing, stale and out-of-frame positions. An element reference
+requires the matching table and a fresh read of its identity and bounds.
+The window follows its app, clips marks to the selected display and requests
+`WDA_EXCLUDEFROMCAPTURE` before showing any pixels. An inaccessible window
+or failed capture exclusion cannot receive a mark. Windows reports password
+fields through UI Automation. The renderer rejects overlapping requests and
+clips decoration around protected rectangles.
+
+The overlay accepts point, all v1 drawing lines and legacy `ink.draw`.
+Success uses `observed.via = "overlay"`. A session may keep eight persistent
+marks and display 24 in total. Reusing an ID replaces the drawing. Ordinary
+marks fade after about six seconds. The companion follows a point, ink or a
+pending safety target. The Windows animation preference controls motion.
+Labels and answer cards are inert text. The renderer omits SF Symbols.
+
+Mouse input passes through to the underlying app. A left click on an outline
+or caption also dismisses that mark. Right click clears marks on that window
+and leaves the app's context menu intact. The engine reports these changes,
+movement, pause and resume via `draw.event`. Use Clear or Escape to avoid
+clicking a control beneath a drawing.
+
+## Opening an app or folder
+
+Call `open_local` only after a direct user selection, with no task or review
+in progress. The exact choices are Notepad, Calculator, File Explorer,
+Downloads, Documents, Pictures and Desktop. They are case insensitive.
+The function uses fixed Windows executables and the user's known folders.
+It refuses custom paths, links, switches, network folders and reparse points.
+Success means a launch request started. Refresh the picker, select a window
+and obtain fresh sharing consent before starting any task.
+
+The model never gets this launcher. In a private acting session the wire
+command `open` can verify only the selected running app (`via = "app-running"`).
+It cannot start a process, launch a folder, change focus or expand scope.
+Guide rejects `open`. Dry-run only reports the plan.
 
 Display or DPI changes end sharing. Restart the session with fresh consent.
 A missing private layer, changed owner or a capture timeout fails the whole

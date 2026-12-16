@@ -29,6 +29,12 @@ pub struct App {
     pub start_time: u64,
 }
 
+/// A user-only picker action, outside any worker or model command. Never
+/// pass a planner string, executable path, argument or URL to this API.
+pub fn open_local(name: &str) -> Result<(), String> {
+    crate::launch::open(name)
+}
+
 #[derive(Clone, Debug)]
 pub enum Scope {
     Demo,
@@ -142,6 +148,8 @@ pub fn apps() -> Vec<App> {
 enum Command {
     Prompt(String),
     Confirm(String, bool),
+    PauseDrawing(bool),
+    ClearDrawings,
 }
 
 #[derive(Default)]
@@ -156,12 +164,29 @@ struct State {
 
 pub struct Session {
     tx: SyncSender<Command>,
+    overlays: bool,
     stop: StopToken,
     state: Arc<Mutex<State>>,
     worker: Option<JoinHandle<Result<(), String>>>,
 }
 
 impl Session {
+    pub fn set_drawing_paused(&self, paused: bool) -> Result<(), String> {
+        self.overlay_control(Command::PauseDrawing(paused))
+    }
+
+    pub fn clear_drawings(&self) -> Result<(), String> {
+        self.overlay_control(Command::ClearDrawings)
+    }
+
+    fn overlay_control(&self, command: Command) -> Result<(), String> {
+        self.stop.check()?;
+        if !self.overlays {
+            return Err("drawing is disabled".into());
+        }
+        self.tx.try_send(command).map_err(|_| "session unavailable".into())
+    }
+
     pub fn prompt(&self, text: String) -> Result<(), String> {
         if text.trim().is_empty() {
             return Err("empty request".into());
@@ -252,7 +277,8 @@ fn spawn<T: Transport>(
     mut emit: impl FnMut(Event) + Send + 'static,
 ) -> Result<Session, String> {
     options.validate(&config)?;
-    let (tx, rx) = sync_channel(2);
+    let overlays = options.overlays;
+    let (tx, rx) = sync_channel(8);
     let stop = StopToken::default();
     let state = Arc::new(Mutex::new(State {
         one_shot: config.mode == Mode::Drive,
@@ -275,14 +301,22 @@ fn spawn<T: Transport>(
         .map_err(|e| e.to_string())?;
     Ok(Session {
         tx,
+        overlays,
         stop,
         state,
         worker: Some(worker),
     })
 }
 
+struct Environment {
+    backends: Backends,
+    scope: CaptureScope,
+    monitor: UserMonitor,
+    overlay: Option<Box<dyn freefall_client_core::draw::Overlay>>,
+}
+
 #[cfg(windows)]
-fn native(scope: &Scope, stop: &StopToken, drive: bool) -> Result<(Backends, CaptureScope, UserMonitor), String> {
+fn native(scope: &Scope, stop: &StopToken, options: &Options) -> Result<Environment, String> {
     use crate::win;
     use freefall_client_core::privacy::{TargetBinding, private_display};
     win::init()?;
@@ -295,7 +329,7 @@ fn native(scope: &Scope, stop: &StopToken, drive: bool) -> Result<(Backends, Cap
         Scope::FullScreen { .. } => None,
         Scope::Demo => unreachable!(),
     };
-    let b = win::session_backends(target, stop.clone(), drive)?;
+    let b = win::session_backends(target, stop.clone(), options.drive_consent.is_some())?;
     let scope = match scope {
         Scope::Private(app) => {
             let binding = target.expect("validated app");
@@ -310,12 +344,30 @@ fn native(scope: &Scope, stop: &StopToken, drive: bool) -> Result<(Backends, Cap
         Scope::FullScreen { display } => CaptureScope::FullScreen { display: *display },
         Scope::Demo => unreachable!(),
     };
-    let monitor = win::monitor::Monitor::start_with_stop(stop.clone())?;
-    Ok((b, scope, Box::new(move || monitor.drain())))
+    let (tx, clicks) = sync_channel(16);
+    let monitor = win::monitor::Monitor::start_session(stop.clone(), options.overlays.then_some(tx))?;
+    let overlay = if options.overlays {
+        let display = b.capture.display_bounds(scope.display()).ok_or("unknown display")?;
+        Some(Box::new(win::overlay::Renderer::start(
+            target.ok_or("no_target_app")?,
+            display,
+            options.companion,
+            stop.clone(),
+            clicks,
+        )?) as Box<dyn freefall_client_core::draw::Overlay>)
+    } else {
+        None
+    };
+    Ok(Environment {
+        backends: b,
+        scope,
+        monitor: Box::new(move || monitor.drain()),
+        overlay,
+    })
 }
 
 #[cfg(not(windows))]
-fn native(_: &Scope, _: &StopToken, _: bool) -> Result<(Backends, CaptureScope, UserMonitor), String> {
+fn native(_: &Scope, _: &StopToken, _: &Options) -> Result<Environment, String> {
     Err("native capture requires Windows".into())
 }
 
@@ -333,20 +385,24 @@ fn run<T: Transport>(
     cfg.mode = config.mode;
     cfg.drive_consent = options.drive_consent.is_some();
     cfg.confirm = ConfirmPolicy::Prompt;
-    let (b, scope, monitor): (Backends, _, UserMonitor) = match config.scope {
-        Scope::Demo => (
-            fakes::backends(None).0,
-            CaptureScope::FullScreen { display: 1 },
-            Box::new(Vec::new),
-        ),
-        ref scope => native(scope, stop, cfg.drive_consent)?,
+    let env = match config.scope {
+        Scope::Demo => Environment {
+            backends: fakes::backends(None).0,
+            scope: CaptureScope::FullScreen { display: 1 },
+            monitor: Box::new(Vec::new),
+            overlay: None,
+        },
+        ref scope => native(scope, stop, &options)?,
     };
-    cfg.scope = scope;
+    cfg.scope = env.scope;
     let drive = cfg.scope.binding().filter(|_| cfg.drive_consent);
-    let mut c = Client::new(cfg, transport, b)
+    let mut c = Client::new(cfg, transport, env.backends)
         .with_stop_token(stop.clone())
         .require_local_prompt();
-    c.set_user_monitor(monitor);
+    c.set_user_monitor(env.monitor);
+    if let Some(overlay) = env.overlay {
+        c = c.with_overlay(overlay)?;
+    }
     if let Some(target) = drive {
         let deadline = Instant::now() + FOCUS_TIMEOUT;
         while !in_front(target) {
@@ -387,6 +443,8 @@ fn run<T: Transport>(
         }
         if let Ok(cmd) = rx.try_recv() {
             match cmd {
+                Command::PauseDrawing(paused) => c.set_drawing_paused(paused)?,
+                Command::ClearDrawings => c.clear_drawings()?,
                 Command::Prompt(text) => {
                     if options
                         .drive_consent

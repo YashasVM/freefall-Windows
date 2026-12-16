@@ -26,7 +26,10 @@ struct Sink {
     events: Sender<UserEvent>,
     stop: StopToken,
     arbiter: InputArbiter,
+    clicks: Option<std::sync::mpsc::SyncSender<Click>>,
 }
+
+pub(crate) type Click = (i32, i32, bool);
 
 thread_local! {
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
@@ -65,6 +68,15 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if m.dwExtraInfo != crate::keys::EXTRA_INFO
+            && matches!(wparam.0 as u32, hooks::WM_LBUTTONDOWN | hooks::WM_RBUTTONDOWN)
+        {
+            SINK.with_borrow(|s| {
+                if let Some(tx) = s.as_ref().and_then(|s| s.clicks.as_ref()) {
+                    let _ = tx.try_send((m.pt.x, m.pt.y, wparam.0 as u32 == hooks::WM_RBUTTONDOWN));
+                }
+            });
+        }
         forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
     }
     // SAFETY: as above.
@@ -84,6 +96,13 @@ impl Monitor {
     }
 
     pub fn start_with_stop(stop: StopToken) -> Result<Monitor, String> {
+        Self::start_session(stop, None)
+    }
+
+    pub(crate) fn start_session(
+        stop: StopToken,
+        clicks: Option<std::sync::mpsc::SyncSender<Click>>,
+    ) -> Result<Monitor, String> {
         let (tx, rx) = channel();
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
@@ -94,6 +113,7 @@ impl Monitor {
                     events: tx,
                     stop: stop.clone(),
                     arbiter: InputArbiter::new(),
+                    clicks,
                 }));
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.

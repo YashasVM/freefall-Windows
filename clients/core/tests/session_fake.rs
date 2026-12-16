@@ -922,3 +922,116 @@ fn managed_drive_releases_before_confirmation_and_stays_stopped_after_takeover()
     );
     assert_eq!(posted, h.posted.borrow().len());
 }
+
+#[test]
+fn private_guide_negotiates_draw_uses_the_named_table_and_honors_escape_and_pause() {
+    use freefall_client_core::draw::{Drawing, Feedback, Overlay, Shape};
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Default)]
+    struct Board {
+        marks: Rc<RefCell<Vec<Drawing>>>,
+        notices: Vec<Feedback>,
+    }
+    impl Overlay for Board {
+        fn draw(&mut self, d: Drawing) -> Result<(), String> {
+            self.marks.borrow_mut().push(d);
+            Ok(())
+        }
+        fn clear_user(&mut self) -> Result<(), String> {
+            if !self.marks.borrow().is_empty() {
+                self.marks.borrow_mut().clear();
+                self.notices.push(Feedback {
+                    kind: "cleared",
+                    by: "user",
+                    ids: vec![],
+                });
+            }
+            Ok(())
+        }
+        fn feedback(&mut self) -> Result<Vec<Feedback>, String> {
+            Ok(std::mem::take(&mut self.notices))
+        }
+    }
+    let (client, server) = mem_pair();
+    let (b, h) = fakes::backends(Some(APP));
+    h.tree.borrow_mut().push(button("Next", [102, 57, 55, 18], true));
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.scope = CaptureScope::Private {
+        binding: APP,
+        display: 1,
+        name: "fixture".into(),
+    };
+    let board = Board::default();
+    let marks = board.marks.clone();
+    let mut c = Client::new(cfg, client, b).with_overlay(Box::new(board)).unwrap();
+    let mut brain = Brain(server);
+    brain.say(ev::SESSION_CREATED, json!({"session":"s_1","brain":"fixture"}));
+    c.start(T).unwrap();
+    assert_eq!(
+        brain.expect(ev::SESSION_CREATE)["capabilities"],
+        json!(["ax.query", "ax.elements", "draw"])
+    );
+    c.capture_once().unwrap();
+    brain.expect("media");
+    let meta = brain.expect(ev::FRAME_META);
+    let table = brain.expect(ev::AX_ELEMENTS);
+    let element = json!({"table":table["table"],"n":1});
+    let cmds = json!([
+        {"cmd_id":"point","line":"point 0 0 \"here\"","frame_seq":1},
+        {"cmd_id":"el","line":"arrow #1 \"Next\"","element":element,"frame_seq":1},
+        {"cmd_id":"other","line":"point #2","element":element,"frame_seq":1},
+        {"cmd_id":"no","line":"point 45 55","frame_seq":0},
+        {"cmd_id":"act","line":"click 42 23","frame_seq":1},
+    ]);
+    let results = command(&mut brain, &mut c, cmds);
+    assert_eq!(results[0]["observed"]["via"], "overlay");
+    assert_eq!(results[1]["observed"]["via"], "overlay");
+    assert_eq!(results[2]["ok"], false);
+    assert_eq!(results[3]["error"], "no_frame_mapping");
+    assert_eq!(results[4]["ok"], false);
+    assert_eq!(marks.borrow().len(), 2);
+    assert_eq!(meta["region"], json!([92., 92., 816., 516.]));
+    assert_eq!(marks.borrow()[0].place.anchor, [92. + 408. / 1280., 92. + 258. / 800.]);
+    assert_eq!(
+        marks.borrow()[1].element.as_ref().unwrap().title.as_deref(),
+        Some("Next")
+    );
+    h.tree.borrow_mut()[0].secure = true;
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id":"changed","line":"point #1","element":element,"frame_seq":1}]),
+    );
+    assert_eq!(r[0]["error"], "stale_target");
+    brain.say(
+        ev::INK_DRAW,
+        json!({"shape":"rect","params":{"x":34,"y":56,"w":32,"h":4},"ttl_ms":650}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(marks.borrow()[2].spec.shape, Shape::Box);
+    assert_eq!(marks.borrow()[2].spec.ttl_ms, 650);
+    c.on_user_event(UserEvent {
+        tag: freefall_client_core::safety::EVENT_TAG,
+        ..esc(0.1)
+    })
+    .unwrap();
+    assert_eq!(marks.borrow().len(), 3);
+    assert_eq!(c.on_user_event(esc(0.2)).unwrap(), Decision::Ignore);
+    assert!(marks.borrow().is_empty());
+    assert_eq!(brain.expect(ev::DRAW_EVENT)["kind"], "cleared");
+    c.set_drawing_paused(true).unwrap();
+    assert_eq!(brain.expect(ev::DRAW_EVENT)["kind"], "paused");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id":"paused","line":"point 40 50","frame_seq":1}]),
+    );
+    assert!(r[0]["error"].as_str().unwrap().starts_with("draw_paused"));
+    c.set_drawing_paused(false).unwrap();
+    assert_eq!(brain.expect(ev::DRAW_EVENT)["kind"], "resumed");
+    assert_eq!(c.on_user_event(esc(0.4)).unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert!(h.posted.borrow().is_empty() && h.acted.borrow().is_empty());
+}

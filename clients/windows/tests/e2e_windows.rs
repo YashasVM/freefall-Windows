@@ -404,33 +404,34 @@ fn full_screen_capture_sends_the_primary_display() {
     assert!(f.width as f64 <= bounds[2] && f.width <= 1920 && f.height > 0);
 }
 
+fn esc(extra: usize) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
+    };
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra,
+            },
+        },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: two initialized keyboard records.
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    std::thread::sleep(Duration::from_millis(50));
+}
+
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
         return;
     }
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
-    };
     let monitor = win::monitor::Monitor::start().unwrap();
-    let esc = |extra: usize| {
-        let key = |flags| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VK_ESCAPE,
-                    wScan: 0,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: extra,
-                },
-            },
-        };
-        let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
-        // SAFETY: two initialized keyboard records.
-        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-        std::thread::sleep(Duration::from_millis(50));
-    };
     // The agent's own Esc (tagged) twice: ignored.
     esc(freefall_windows::keys::EXTRA_INFO);
     esc(freefall_windows::keys::EXTRA_INFO);
@@ -688,4 +689,201 @@ fn desktop_drive_releases_before_confirmation_and_stops_on_focus_loss() {
     let _ = d.session.join();
     // SAFETY: no Shift hold may survive a foreground change.
     assert!(unsafe { GetAsyncKeyState(0xA0) } >= 0);
+}
+
+fn guide_hwnd() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+    use windows::core::w;
+    // SAFETY: read-only search for this test process's native guide class.
+    unsafe {
+        FindWindowW(w!("Freefall.Guide.v1"), None)
+            .ok()
+            .filter(|h| win::probe::pid_of(*h) == std::process::id() && IsWindowVisible(*h).as_bool())
+    }
+}
+
+#[test]
+fn guide_is_click_through_excluded_from_capture_and_bound_to_one_app() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+        WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
+    };
+    win::init().unwrap();
+    let fx = marked_fixture(&["--green"]);
+    focus(&fx);
+    let target = fixture_window(&fx);
+    let binding = TargetBinding {
+        pid: fx.pid,
+        start_time: win::probe::start_time(fx.pid).unwrap(),
+    };
+    let mut d = Desktop::start(&fx, Mode::Guide, true);
+    let result = d.command("line 290 179 390 179 red width=22 @test keep");
+    assert!(result.contains(r#""via":"overlay""#), "{result}");
+    let overlay = guide_hwnd().expect("native overlay was not shown");
+    // SAFETY: all probes are read-only. The marker lies on the fixture at
+    // frame (342,179) with eight pixels of private padding.
+    unsafe {
+        let mut affinity = 0;
+        GetWindowDisplayAffinity(overlay, &mut affinity).unwrap();
+        assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+        let style = GetWindowLongPtrW(overlay, GWL_EXSTYLE) as u32;
+        let expected = (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT).0;
+        assert_eq!(style & expected, expected);
+        let mut r = RECT::default();
+        GetWindowRect(overlay, &mut r).unwrap();
+        assert_eq!([r.left, r.top, r.right, r.bottom], [120, 120, 560, 320]);
+        assert_eq!(GetForegroundWindow(), target, "guide took focus");
+        assert_eq!(
+            win::probe::pid_of(WindowFromPoint(POINT { x: 454, y: 291 })),
+            fx.pid,
+            "guide intercepted a hit"
+        );
+    }
+    // The helper decodes pixels at the exact location of the thick red line.
+    let mut b = win::backends(Some(binding)).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding,
+        name: "freefall-fixture".into(),
+    };
+    let plan = privacy::plan_capture(&scope, b.capture.display_bounds(1).unwrap(), &b.capture.windows()).unwrap();
+    assert_green(&b.capture.grab(1, &plan).unwrap());
+    let result = d.command("point 210 70");
+    assert!(result.contains("draw_secure_field"), "{result}");
+    let result = d.command("point 2 2");
+    assert!(result.contains("off_target_window"), "{result}");
+    let result = d.command("click 160 136");
+    assert!(result.contains("guide mode never acts"), "{result}");
+    assert!(fx.out.try_recv().is_err());
+    let other = marked_fixture(&["--magenta"]);
+    focus(&other);
+    std::thread::sleep(Duration::from_millis(150));
+    // SAFETY: the unrelated instance must occlude this private guide.
+    assert_eq!(
+        win::probe::pid_of(unsafe { WindowFromPoint(POINT { x: 454, y: 291 }) }),
+        other.pid
+    );
+    d.session.stop();
+    d.session.join().unwrap();
+    assert!(guide_hwnd().is_none(), "overlay survived stop");
+}
+
+#[test]
+fn guide_renders_cards_ink_and_elements_and_follows_the_target() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    win::init().unwrap();
+    let fx = fixture();
+    focus(&fx);
+    let target = fixture_window(&fx);
+    let mut d = Desktop::start(&fx, Mode::Guide, true);
+    for line in [
+        "box 106 116 145 41 green @btn keep",
+        "step 1 91 132 'Press' yellow",
+        "point 157 136 'Here'",
+        "arrow 302 151 247 135 'Save' orange",
+        "marker 275 165 30 5 25 -5 width=12 speed=fast",
+        "stroke 274 143 289 136 301 150",
+        "answer 246 136 '[Help](https://invalid/) is here'",
+    ] {
+        let result = d.command(line);
+        assert!(result.contains(r#""via":"overlay""#), "{line}: {result}");
+    }
+    // The Name edit is first in the fixture's controls, the password
+    // edit is filtered. Element marks are resolved against the named table.
+    d.say(
+        "computer.commands",
+        r#"{"cmds":[{"cmd_id":"el","line":"box #1 @name keep","element":{"table":"t1","n":1},"frame_seq":1}]}"#,
+    );
+    let result = d.receive("computer.command.results");
+    assert!(result.contains(r#""via":"overlay""#), "{result}");
+    // SAFETY: the opt-in hosted fixture alone is moved, without activation.
+    unsafe {
+        SetWindowPos(target, None, 160, 180, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER).unwrap();
+    }
+    let moved = d.receive(r#""kind":"moved""#);
+    assert!(moved.contains("btn"), "{moved}");
+    let mut r = RECT::default();
+    // SAFETY: query our own click-through window.
+    unsafe {
+        GetWindowRect(guide_hwnd().unwrap(), &mut r).unwrap();
+    }
+    assert_eq!([r.left, r.top], [160, 180]);
+    let result = d.command("point 151 136");
+    assert!(
+        result.contains("stale_target") || result.contains("no_frame_mapping"),
+        "{result}"
+    );
+    d.session.set_drawing_paused(true).unwrap();
+    d.receive(r#""kind":"paused""#);
+    assert!(guide_hwnd().is_none());
+    assert!(d.command("point 150 136").contains("draw_paused"));
+    d.session.set_drawing_paused(false).unwrap();
+    d.receive(r#""kind":"resumed""#);
+    d.session.stop();
+    d.session.join().unwrap();
+    assert!(guide_hwnd().is_none());
+}
+
+#[test]
+fn guide_single_escape_clears_and_double_escape_stops_the_session() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let fx = fixture();
+    focus(&fx);
+    let mut d = Desktop::start(&fx, Mode::Guide, true);
+    let result = d.command("circle 155 139 19 @where keep");
+    assert!(result.contains(r#""via":"overlay""#), "{result}");
+    assert!(guide_hwnd().is_some());
+    esc(freefall_windows::keys::EXTRA_INFO);
+    assert!(guide_hwnd().is_some(), "agent Escape cleared the user's overlays");
+    esc(0);
+    let clear = d.receive(r#""kind":"cleared""#);
+    assert!(clear.contains("where") && clear.contains(r#""by":"user""#), "{clear}");
+    assert!(guide_hwnd().is_none() && !d.session.is_finished());
+    let result = d.command("highlight 118 124 100 24");
+    assert!(result.contains(r#""via":"overlay""#), "{result}");
+    esc(0);
+    esc(0);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !d.session.is_finished() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(d.session.is_finished(), "double Escape failed to stop the session");
+    d.session.join().unwrap();
+    assert!(guide_hwnd().is_none());
+}
+
+#[test]
+fn private_open_only_verifies_the_running_instance_and_never_changes_focus() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    win::init().unwrap();
+    let fx = fixture();
+    let other = fixture();
+    focus(&other);
+    let mut d = Desktop::start(&fx, Mode::Background, false);
+    let result = d.command("open 'freefall-fixture.exe'");
+    assert!(result.contains("app-running"), "{result}");
+    for line in ["open 'Downloads'", "open 'Notepad'", "open 'freefall-fixture.exe.exe'"] {
+        let result = d.command(line);
+        assert!(result.contains("off_target_app"), "{line}: {result}");
+    }
+    // SAFETY: read-only foreground check.
+    assert_eq!(unsafe { GetForegroundWindow() }, fixture_window(&other));
+    d.session.stop();
+    d.session.join().unwrap();
 }

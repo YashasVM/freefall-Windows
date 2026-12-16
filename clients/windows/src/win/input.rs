@@ -348,6 +348,14 @@ impl Input for WinInput {
         "win32"
     }
 
+    fn ensure_open(&self, target: TargetBinding, mode: Mode) -> Result<&'static str, String> {
+        let top = top_window(target)?;
+        if !owned_by(top, target) || (mode == Mode::Drive && !in_front(target)) {
+            return Err("off_target_window".into());
+        }
+        Ok("app-running")
+    }
+
     fn post(
         &mut self,
         events: &[PlannedEvent],

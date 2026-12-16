@@ -56,11 +56,15 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+The CLI always refuses `--mode drive`. The [desktop API](../../docs/WINDOWS_ENGINE_CONTRACT.md)
+allows one Drive prompt with a fresh token for the exact selected process.
+It waits for that app to be in front, releases held input before showing
+confirmations and stops on takeover, lost foreground or a closed transport.
+
+The desktop API can also enable private Guide drawings and a companion.
+The renderer uses transparent, nonactivating Win32 windows and GDI+. The CLI
+has no overlay and does not advertise the drawing capability. The shell's
+local app and folder picker is separate from model commands.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -92,16 +96,11 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
-
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+The Windows port job discovers each native test and runs it in a separate
+process. The fixture also checks same-name process occlusion, held input,
+foreground changes, disconnects and the Guide overlay. Keep the opt-in
+variable unset on a working desktop. Memory-only renderer tests exercise
+GDI+ pixels without creating windows, capturing the screen or sending input.
 
 ## Packaging
 

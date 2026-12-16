@@ -29,8 +29,7 @@ pub mod ev {
     pub const MEMORY_SET: &str = "memory.set";
     pub const ROUTINES_SET: &str = "routines.set";
     pub const ANSWER_INSERT: &str = "answer.insert";
-    /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
-    /// the `draw` capability, which this client does not have yet.
+    /// Feedback only when a native overlay was negotiated.
     pub const DRAW_EVENT: &str = "draw.event";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
@@ -90,7 +89,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", "draw"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -387,6 +386,16 @@ pub struct InkDraw {
     pub ttl_ms: Option<u64>,
 }
 
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct SafetyEvent {
+    pub cmd_id: String,
+    pub frame_seq: Option<u32>,
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub withdrawn: bool,
+    pub outcome: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ErrorEvent {
     pub code: String,
@@ -419,6 +428,7 @@ pub enum BrainEvent {
     Commands(Commands),
     ConfirmRequest(ConfirmRequest),
     Draw(InkDraw),
+    Safety(SafetyEvent),
     Say(Say),
     Error(ErrorEvent),
     AxQuery(AxQuery),
@@ -452,6 +462,7 @@ impl BrainEvent {
             }
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
             ev::INK_DRAW => BrainEvent::Draw(data(&env)?),
+            ev::SAFETY_STARTED | ev::SAFETY_FINISHED => BrainEvent::Safety(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
