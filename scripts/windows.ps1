@@ -8,9 +8,15 @@
 #>
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('setup', 'check', 'test', 'build', 'desktop-build', 'benchmark', 'brain')]
+  [ValidateSet('setup', 'check', 'test', 'build', 'desktop-build', 'desktop-test', 'fixture-test', 'gate', 'msi', 'benchmark', 'brain')]
   [string] $Action = 'check',
   [switch] $Release,
+  [switch] $IncludeDesktop,
+  [switch] $IncludeLocalSpeech,
+  [string] $PythonUrl = '',
+  [string] $PythonArchive = '',
+  [string] $PythonSha256 = '',
+  [string] $Version = '0.2.0',
   [string] $BenchmarkOutput = 'benchmarks/results/latest-local.json'
 )
 
@@ -71,6 +77,57 @@ try {
         if ($Release) { $BuildArgs += '--release' }
         Invoke-Checked cargo $BuildArgs
       } finally { Pop-Location }
+    }
+    'desktop-test' {
+      Push-Location -LiteralPath (Join-Path $Root 'clients\windows-desktop')
+      try {
+        Invoke-Checked npm.cmd @('run', 'build')
+        Invoke-Checked cargo @('test', '--locked')
+      } finally { Pop-Location }
+    }
+    'fixture-test' {
+      $NodeModules = Join-Path $Root '.tools\browser-tests\node_modules'
+      if (-not (Test-Path -LiteralPath $NodeModules)) {
+        throw 'Playwright not found in .tools\browser-tests\node_modules.'
+      }
+      $PriorNodePath = $env:NODE_PATH
+      try {
+        $env:NODE_PATH = (Resolve-Path -LiteralPath $NodeModules).Path
+        Invoke-Checked node @('benchmarks/test_fixture.cjs')
+      } finally { $env:NODE_PATH = $PriorNodePath }
+    }
+    'gate' {
+      foreach ($Check in 'pins', 'leaks', 'conflicts', 'workflows') {
+        Invoke-Checked $Python @('-B', 'scripts/ci/gate.py', $Check)
+      }
+    }
+    'msi' {
+      if (-not $PythonSha256) { throw 'Pass -PythonSha256 <64-hex> and either -PythonUrl or -PythonArchive.' }
+      $LocalDotnet = Join-Path $Root '.tools\dotnet'
+      $PriorPath = $env:PATH
+      $PriorDotnetRoot = $env:DOTNET_ROOT
+      $PriorRollForward = $env:DOTNET_ROLL_FORWARD
+      try {
+        if (Test-Path -LiteralPath (Join-Path $LocalDotnet 'dotnet.exe')) {
+          $env:PATH = "$LocalDotnet;$env:PATH"
+          $env:DOTNET_ROOT = $LocalDotnet
+          $env:DOTNET_ROLL_FORWARD = 'Major'
+        }
+        $MsiArgs = @{
+          PythonSha256 = $PythonSha256
+          Version = $Version
+        }
+        if ($PythonUrl) { $MsiArgs.PythonUrl = $PythonUrl }
+        if ($PythonArchive) { $MsiArgs.PythonArchive = $PythonArchive }
+        if ($IncludeDesktop) { $MsiArgs.IncludeDesktop = $true }
+        if ($IncludeLocalSpeech) { $MsiArgs.IncludeLocalSpeech = $true }
+        & (Join-Path $Root 'clients\windows\packaging\build-msi.ps1') @MsiArgs
+        if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 failed (exit $LASTEXITCODE)" }
+      } finally {
+        $env:PATH = $PriorPath
+        $env:DOTNET_ROOT = $PriorDotnetRoot
+        $env:DOTNET_ROLL_FORWARD = $PriorRollForward
+      }
     }
     'benchmark' {
       $Destination = [IO.Path]::GetFullPath((Join-Path $Root $BenchmarkOutput))

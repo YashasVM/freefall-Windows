@@ -17,7 +17,8 @@
   pwsh clients/windows/packaging/build-msi.ps1 -PythonUrl <archive URL> -PythonSha256 <hex>
 #>
 param(
-  [Parameter(Mandatory = $true)] [string] $PythonUrl,
+  [string] $PythonUrl,
+  [string] $PythonArchive,
   [Parameter(Mandatory = $true)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256,
   [string] $Version = "0.2.0",
   [string] $WixVersion = "5.0.2",
@@ -75,7 +76,14 @@ if ($IncludeDesktop) {
 
 Write-Host "2/4 standalone Python, checked"
 $Archive = Join-Path $Out "python.tar.gz"
-Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
+if ($PythonArchive) {
+  if (-not (Test-Path -LiteralPath $PythonArchive)) { throw "Python archive not found: $PythonArchive" }
+  Copy-Item -LiteralPath $PythonArchive -Destination $Archive -Force
+} elseif ($PythonUrl) {
+  Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
+} else {
+  throw "pass -PythonUrl or -PythonArchive"
+}
 $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash
 if ($Actual -ne $PythonSha256.ToUpperInvariant()) { throw "Python archive SHA-256 is $Actual, expected $PythonSha256" }
 tar -xzf $Archive -C (Join-Path $Stage "brain")
@@ -105,7 +113,14 @@ Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Re
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
-& $Python -I -B -c "import win32security, win32api, ntsecuritycon, win32file, pywintypes; print('Windows ACL runtime OK')"
+$SitePackages = Join-Path $PyDir "Lib\site-packages"
+if (-not (Test-Path -LiteralPath (Join-Path $SitePackages "pywin32.pth")) -or
+    -not (Test-Path -LiteralPath (Join-Path $SitePackages "pywin32_system32"))) {
+  throw "pywin32.pth or pywin32_system32 missing from bundled site-packages"
+}
+& $Python -I -B -c "import win32security, win32api, ntsecuritycon, win32file, pywintypes; print('Windows ACL runtime OK (isolated)')"
+if ($LASTEXITCODE -ne 0) { throw 'the bundled Windows ACL runtime does not import in isolated mode' }
+& $Python -B -c "import win32security, win32api, ntsecuritycon, win32file, pywintypes; print('Windows ACL runtime OK')"
 if ($LASTEXITCODE -ne 0) { throw 'the bundled Windows ACL runtime does not import' }
 if ($IncludeLocalSpeech) {
   & $Python -I -B -c "import sounddevice, onnxruntime, onnx_asr; print('Local speech runtime OK')"
@@ -116,19 +131,21 @@ Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stag
 
 # Nothing in the package may name the checkout or the stage folder: fail the
 # build if any file does. The cargo home (the build user's profile) is checked
-# in the files we build ourselves: the client, the brain's own package, its
-# dist-info and the launcher. Not in the prebuilt PyPI wheels: their Rust
-# extensions (cryptography, pydantic-core, rpds-py) are built by their
+# in the files we build ourselves: the client, the desktop host, the brain's own
+# package, its dist-info and the launcher. Not in the prebuilt PyPI wheels: their
+# Rust extensions (cryptography, pydantic-core, rpds-py) are built by their
 # maintainers on GitHub-hosted runners and carry that runner's
 # C:\Users\runneradmin\.cargo paths, the same string as this runner's cargo
 # home but not this machine.
 $Needles = @($Root, $Stage) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
 $CargoNeedles = @($CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
-$SitePackages = Join-Path $PyDir "Lib\site-packages"
 $Own = @(Get-ChildItem -LiteralPath (Join-Path $Stage "bin") -Recurse -File) +
   @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
     Get-ChildItem -Recurse -File) +
   @(Get-Item -LiteralPath (Join-Path $Stage "freefall-brain.cmd"))
+if ($IncludeDesktop) {
+  $Own += @(Get-Item -LiteralPath (Join-Path $Stage "freefall-desktop.exe"))
+}
 if ($Own.Count -lt 3) { throw "the files to check for the cargo home were not found" }
 $Hits = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Select-String -SimpleMatch -Pattern $Needles -List) +
   @($Own | Select-String -SimpleMatch -Pattern $CargoNeedles -List)

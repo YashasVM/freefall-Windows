@@ -60,6 +60,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B benchmarks/windows_baseline.py --label github-windows-runner > windows-baseline.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Packaging and policy checks
+        shell: pwsh
+        run: |
+          foreach ($check in 'pins', 'leaks', 'conflicts', 'workflows') {
+            python -B scripts/ci/gate.py $check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -B -m pytest -p no:cacheprovider tests/test_msi_paths.py tests/test_msi_rustflags.py tests/test_msi_wix.py tests/test_release_files.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-baseline

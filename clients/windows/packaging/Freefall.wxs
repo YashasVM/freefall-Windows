@@ -1,10 +1,11 @@
 <!--
-  Freefall for Windows: the client binary and the bundled brain (a standalone
-  CPython with the brain and its pinned dependencies). WiX Toolset 5, built by
-  build-msi.ps1, which stages the files and passes the two variables below.
-  Per-machine install into Program Files; bin\ goes on PATH.
+  Freefall Windows: the client binary, optional desktop app, and bundled brain
+  (a standalone CPython with the brain and its pinned dependencies). WiX Toolset 5,
+  built by build-msi.ps1, which stages the files and passes Version, StageDir and
+  Desktop. Per-machine install into Program Files; bin\ goes on PATH.
 
-  Not built or installed on a real machine yet (see ../README.md).
+  Uses a fork-distinct product name, directory, UpgradeCode and component GUIDs
+  so it cannot replace an upstream Freefall installation.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
@@ -14,8 +15,24 @@
       UpgradeCode="8A8B4EC6-F11C-4E5F-AE24-C7249787A897"
       Scope="perMachine"
       Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall Windows is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/YashasVM/freefall-Windows" />
+
+    <?if $(var.Desktop) = 1 ?>
+    <Property Id="WEBVIEW2_MACHINE">
+      <RegistrySearch Id="WebView2Machine" Root="HKLM"
+          Key="SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          Name="pv" Type="raw" />
+    </Property>
+    <Property Id="WEBVIEW2_USER">
+      <RegistrySearch Id="WebView2User" Root="HKCU"
+          Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          Name="pv" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR WEBVIEW2_MACHINE OR WEBVIEW2_USER"
+            Message="Freefall Windows requires the Microsoft Edge WebView2 Runtime. Install it from Microsoft and run setup again." />
+    <?endif?>
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Freefall Windows" />
