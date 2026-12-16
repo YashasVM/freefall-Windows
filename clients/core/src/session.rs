@@ -258,6 +258,12 @@ impl<T: Transport> Client<T> {
     }
 
     fn request_confirmation(&mut self, request: &ConfirmRequest) -> Result<(), String> {
+        if self.cfg.mode == Mode::Drive && !self.b.input.held().is_empty() {
+            self.release_input();
+            if !self.b.input.held().is_empty() {
+                return Err("cannot show a confirmation while input is held".into());
+            }
+        }
         let id = &request.confirm_id;
         let Some(session) = self.session.clone() else {
             return Err("confirmation before session creation".into());
@@ -490,7 +496,7 @@ impl<T: Transport> Client<T> {
         if self.local_prompt == Some(false)
             && matches!(
                 event,
-                BrainEvent::Commands(_) | BrainEvent::ConfirmRequest(_) | BrainEvent::AxQuery(_)
+                BrainEvent::Commands(_) | BrainEvent::ConfirmRequest(_) | BrainEvent::AxQuery(_) | BrainEvent::Draw(_)
             )
         {
             return Err("unsolicited action outside a desktop request".into());
@@ -851,7 +857,8 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let managed_drive = self.cfg.mode == Mode::Drive && self.local_prompt == Some(true) && self.pending.is_none();
+        let busy = interrupts && (managed_drive || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         self.interrupt(d)
     }
@@ -866,6 +873,10 @@ impl<T: Transport> Client<T> {
             }
         };
         let released = self.release_input();
+        if self.cfg.mode == Mode::Drive && self.local_prompt.is_some() {
+            // A delayed planner response must not resume a desktop task after takeover.
+            self.stop.stop();
+        }
         self.approved_command = None;
         self.deny_pending()?;
         self.wake = None;

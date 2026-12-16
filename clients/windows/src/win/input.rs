@@ -62,6 +62,15 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
 }
 
+pub(crate) fn in_front(target: TargetBinding) -> bool {
+    // SAFETY: only query the caller's input desktop. A secure desktop or
+    // foreground transition must never authorize an action.
+    unsafe {
+        let front = GetForegroundWindow();
+        owned_by(front, target) && GetCursorPos(&mut POINT::default()).is_ok() && GetForegroundWindow() == front
+    }
+}
+
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the

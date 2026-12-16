@@ -504,3 +504,188 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use freefall_windows::desktop::{self, Config, DriveConsent, Event, Options, Scope, Session};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+struct Desktop {
+    session: Session,
+    brain: MemTransport,
+    events: Receiver<Event>,
+}
+
+impl Desktop {
+    fn start(fixture: &Fixture, mode: Mode, overlays: bool) -> Self {
+        let app = desktop::apps().into_iter().find(|a| a.pid == fixture.pid).unwrap();
+        let options = Options {
+            drive_consent: (mode == Mode::Drive).then(|| DriveConsent::for_app(app.clone())),
+            overlays,
+            companion: overlays,
+        };
+        let config = Config {
+            brain: String::new(),
+            mode,
+            scope: Scope::Private(app),
+        };
+        let (client, brain) = mem_pair();
+        let (tx, events) = channel();
+        let session = desktop::start_with_options(config, client, options, move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let mut d = Self { session, brain, events };
+        let create = d.receive("session.create");
+        assert_eq!(
+            create.contains(r#""drive_consent":true"#),
+            mode == Mode::Drive,
+            "{create}"
+        );
+        assert_eq!(create.contains(r#""draw""#), overlays, "{create}");
+        assert!(!create.contains("draw.visible"));
+        d.say("session.created", r#"{"session":"s","brain":"fixture"}"#);
+        let ready = d.events.recv_timeout(TIMEOUT).unwrap();
+        assert!(matches!(ready, Event::Ready(_)), "{ready:?}");
+        d.session.prompt("fixture".into()).unwrap();
+        d.receive("input.text.append");
+        d.say(
+            "task.updated",
+            r#"{"task_id":1,"title":"fixture","state":"active","origin":"user"}"#,
+        );
+        d
+    }
+
+    fn receive(&mut self, kind: &str) -> String {
+        let until = Instant::now() + TIMEOUT;
+        while Instant::now() < until {
+            match self
+                .brain
+                .recv(until.saturating_duration_since(Instant::now()))
+                .unwrap()
+            {
+                Some(Incoming::Text(t)) if t.contains(kind) => return t,
+                Some(Incoming::Closed) | None => break,
+                _ => {}
+            }
+        }
+        panic!(
+            "missing {kind}, events: {:?}",
+            self.events.try_iter().collect::<Vec<_>>()
+        );
+    }
+
+    fn say(&mut self, kind: &str, data: &str) {
+        self.brain
+            .send_text(format!(r#"{{"type":"{kind}","session":"s","data":{data}}}"#))
+            .unwrap();
+    }
+
+    fn command(&mut self, line: &str) -> String {
+        self.say(
+            "computer.commands",
+            &format!(r#"{{"cmds":[{{"cmd_id":"c","frame_seq":1,"line":"{line}"}}]}}"#),
+        );
+        self.receive("computer.command.results")
+    }
+}
+
+fn fixture_window(fx: &Fixture) -> windows::Win32::Foundation::HWND {
+    let hwnd = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.on_screen && w.owner.pid == fx.pid)
+        .unwrap()
+        .0;
+    win::probe::hwnd(hwnd)
+}
+
+fn focus(fx: &Fixture) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+    let hwnd = fixture_window(fx);
+    // SAFETY: only the opt-in hosted fixture process is activated.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let end = Instant::now() + Duration::from_secs(2);
+        while GetForegroundWindow() != hwnd && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(GetForegroundWindow(), hwnd, "fixture needs an interactive desktop");
+    }
+}
+
+#[test]
+fn desktop_drive_releases_a_held_modifier_on_stop_and_brain_disconnect() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    win::init().unwrap();
+    let fx = fixture();
+    // SAFETY: read the left Shift state on the hosted runner only.
+    let down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
+    for disconnect in [false, true] {
+        focus(&fx);
+        let mut d = Desktop::start(&fx, Mode::Drive, false);
+        assert!(!down());
+        let result = d.command("hold shift");
+        assert!(result.contains("hid-events") && down(), "{result}");
+        d.say(
+            "computer.commands",
+            r#"{"cmds":[{"cmd_id":"w","frame_seq":1,"line":"wait 10000"}]}"#,
+        );
+        std::thread::sleep(Duration::from_millis(80));
+        let start = Instant::now();
+        if disconnect {
+            drop(d.brain);
+            assert!(d.session.join().is_err());
+        } else {
+            d.session.stop();
+            d.session.join().unwrap();
+        }
+        assert!(!down(), "Shift was left down");
+        assert!(start.elapsed() < Duration::from_secs(3), "wait blocked stop");
+    }
+}
+
+#[test]
+fn desktop_drive_releases_before_confirmation_and_stops_on_focus_loss() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    win::init().unwrap();
+    let fx = fixture();
+    focus(&fx);
+    let mut d = Desktop::start(&fx, Mode::Drive, false);
+    assert!(d.command("hold shift").contains("hid-events"));
+    d.say(
+        "confirm.request",
+        r#"{"confirm_id":"review","summary":"fixture","countdown_s":20}"#,
+    );
+    loop {
+        match d.events.recv_timeout(TIMEOUT).unwrap() {
+            Event::Confirm(_) => break,
+            Event::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    // SAFETY: read-only query while the separate confirmation UI may take focus.
+    assert!(unsafe { GetAsyncKeyState(0xA0) } >= 0);
+    let other = fixture();
+    focus(&other);
+    d.session.confirm("review".into(), true).unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(!d.session.is_finished());
+    focus(&fx);
+    assert!(d.receive("confirm.reply").contains(r#""approved":true"#));
+    assert!(d.command("hold shift").contains("hid-events"));
+    focus(&other);
+    let end = Instant::now() + Duration::from_secs(4);
+    while !d.session.is_finished() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(d.session.is_finished(), "lost focus should stop drive");
+    let _ = d.session.join();
+    // SAFETY: no Shift hold may survive a foreground change.
+    assert!(unsafe { GetAsyncKeyState(0xA0) } >= 0);
+}

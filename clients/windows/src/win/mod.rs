@@ -55,9 +55,17 @@ pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
 }
 
 pub fn backends_with_stop(target: Option<TargetBinding>, stop: StopToken) -> Result<Backends, String> {
+    session_backends(target, stop, false)
+}
+
+pub(crate) fn session_backends(
+    target: Option<TargetBinding>,
+    stop: StopToken,
+    drive: bool,
+) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?.with_stop(stop.clone())),
-        ax: Box::new(ax::WinAx::new()?.with_stop(stop)),
+        ax: Box::new(ax::WinAx::new()?.with_stop(stop).require_foreground(drive)),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })

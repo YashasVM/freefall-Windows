@@ -886,3 +886,39 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn managed_drive_releases_before_confirmation_and_stays_stopped_after_takeover() {
+    let (c, mut brain, h) = drive_session();
+    let mut c = c.require_local_prompt();
+    c.cfg.confirm = ConfirmPolicy::Prompt;
+    c.send_text("test").unwrap();
+    brain.expect(ev::INPUT_TEXT_APPEND);
+    assert_eq!(
+        command(&mut brain, &mut c, json!([cmd("c1", "hold control")]))[0]["ok"],
+        true
+    );
+    assert_eq!(h.held.borrow().names(), ["control"]);
+    brain.say(
+        ev::CONFIRM_REQUEST,
+        json!({"confirm_id":"a","summary":"Save","countdown_s":30}),
+    );
+    c.pump(T).unwrap();
+    assert!(h.held.borrow().is_empty());
+    assert_eq!(
+        c.on_user_event(CLICK).unwrap(),
+        Decision::Ignore,
+        "user may click the confirmation"
+    );
+    assert!(c.confirm("a", true).unwrap());
+    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], true);
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Interrupt);
+    assert!(c.stopped());
+    brain.expect(ev::INPUT_NACK);
+    let posted = h.posted.borrow().len();
+    assert_eq!(
+        command(&mut brain, &mut c, json!([cmd("late", "press x")]))[0]["ok"],
+        false
+    );
+    assert_eq!(posted, h.posted.borrow().len());
+}

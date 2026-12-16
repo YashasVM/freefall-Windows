@@ -57,6 +57,7 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 
 pub struct WinAx {
     uia: IUIAutomation2,
+    foreground: bool,
     stop: StopToken,
     cache: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
@@ -83,6 +84,7 @@ impl WinAx {
                 .map_err(err("tree filter"))?;
             Ok(WinAx {
                 uia,
+                foreground: false,
                 stop: StopToken::default(),
                 cache,
                 store: Vec::new(),
@@ -94,6 +96,11 @@ impl WinAx {
 
     pub fn with_stop(mut self, stop: StopToken) -> Self {
         self.stop = stop;
+        self
+    }
+
+    pub(super) fn require_foreground(mut self, required: bool) -> Self {
+        self.foreground = required;
         self
     }
 
@@ -295,7 +302,11 @@ impl Accessibility for WinAx {
                     return Err("stale_target".into());
                 }
             }
-            self.verify(found.handle, target)
+            self.verify(found.handle, target)?;
+            if self.foreground && !super::input::in_front(target) {
+                return Err("off_target_window: drive target lost focus".into());
+            }
+            self.stop.check()
         };
         verify()?;
         let mut e = found.clone();

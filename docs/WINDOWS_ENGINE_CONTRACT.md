@@ -18,6 +18,16 @@ pub fn start(config: Config, emit: impl FnMut(Event) + Send + 'static) -> Result
 pub fn start_with_transport<T: freefall_client_core::transport::Transport + Send + 'static>(
     config: Config, transport: T, emit: impl FnMut(Event) + Send + 'static
 ) -> Result<Session, String>;
+#[derive(Default)]
+pub struct Options {
+    pub overlays: bool,
+    pub companion: bool,
+    pub drive_consent: Option<DriveConsent>,
+}
+impl DriveConsent { pub fn for_app(app: App) -> Self; }
+pub fn start_with_options<T: freefall_client_core::transport::Transport + Send + 'static>(
+    config: Config, transport: T, options: Options, emit: impl FnMut(Event) + Send + 'static
+) -> Result<Session, String>;
 impl Session {
     pub fn prompt(&self, text: String) -> Result<(), String>;
     pub fn confirm(&self, confirm_id: String, approved: bool) -> Result<(), String>;
@@ -59,10 +69,35 @@ session, mode and capture scope. A repeated ID or conflicting prompt is denied.
 InkDraw includes shape, params, color and ttl_ms (legacy ink.draw only).
 Treat user and brain strings as text and avoid logging them.
 
-Demo uses fixture backends and requires DryRun. Drive is disabled pending
-native validation. Background requires Private. Display 1 is primary.
+Demo uses fixture backends and requires DryRun. Background and Drive require
+Private. Display 1 is primary.
 Keep App in a Rust picker cache keyed by an opaque ID or stringify start_time
 for JS. Windows FILETIME loses precision as a JS number. No name fallback.
+
+## Desktop integration
+
+Use `start_with_options` with the managed pipe. The two existing entry points
+default to all options off and reject Drive. Keep the CLI refusal. Construct a
+fresh `DriveConsent::for_app(app.clone())` only after the user explicitly
+approves Drive for this request, provider and exact `Scope::Private(app)`.
+The Rust token is consumed by start, expires in two minutes and cannot be
+serialized or cloned. Never cache consent or accept a token from JavaScript.
+Keep the release gate on hosted native testing.
+
+Tell the user to bring the target app forward within 15 seconds. The worker
+waits before Ready and never activates the target. Loss of foreground stops
+Drive except during a pending confirmation. The shell may focus a confirmation
+on Event::Confirm. The engine releases held input first. On approval minimize
+the shell so focus can return within 15 seconds and before the confirmation
+deadline. The engine rechecks both before sending approval. Deny and Stop
+do not wait for focus. Escape twice stops the session in every mode.
+
+Set `overlays` for Private only. Set `companion` only with overlays enabled.
+The worker owns the native windows and handles protocol commands directly.
+Keep the session alive after a completed Guide task for reading time (for
+example eight seconds with Stop available). Stop and join remove all marks.
+The worker does not stream new observations while idle. Displaying legacy
+Event::Draw text in the shell is optional.
 
 Display or DPI changes end sharing. Restart the session with fresh consent.
 A missing private layer, changed owner or a capture timeout fails the whole

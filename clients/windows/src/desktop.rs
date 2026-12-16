@@ -19,6 +19,8 @@ use freefall_client_core::transport::{Transport, WsTransport};
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(25);
+const FOCUS_TIMEOUT: Duration = Duration::from_secs(15);
+const CONSENT_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
@@ -39,6 +41,48 @@ pub struct Config {
     pub brain: String,
     pub mode: Mode,
     pub scope: Scope,
+}
+
+/// Created only by the Rust host after reviewing a single private request.
+/// Consumed on start. No Clone, serde, URL or CLI equivalent.
+pub struct DriveConsent {
+    app: App,
+    issued: Instant,
+}
+
+impl DriveConsent {
+    pub fn for_app(app: App) -> Self {
+        Self {
+            app,
+            issued: Instant::now(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Options {
+    pub overlays: bool,
+    pub companion: bool,
+    pub drive_consent: Option<DriveConsent>,
+}
+
+impl Options {
+    fn validate(&self, config: &Config) -> Result<(), String> {
+        match (&config.scope, config.mode, &self.drive_consent) {
+            (Scope::Private(app), Mode::Drive, Some(token))
+                if token.app == *app && token.issued.elapsed() < CONSENT_TTL => {}
+            (_, Mode::Drive, _) => return Err("drive needs fresh consent for the selected app".into()),
+            (_, _, Some(_)) => return Err("drive consent in a non-drive session".into()),
+            (Scope::Demo, mode, _) if mode != Mode::DryRun => return Err("demo requires dry-run mode".into()),
+            (Scope::FullScreen { .. }, Mode::Background, _) => return Err("background mode requires one app".into()),
+            (Scope::FullScreen { display: 0 }, _, _) => return Err("invalid display".into()),
+            _ => {}
+        }
+        if self.overlays && !matches!(config.scope, Scope::Private(_)) || self.companion && !self.overlays {
+            return Err("overlays and companion require a private overlay session".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +148,8 @@ enum Command {
 struct State {
     ready: bool,
     busy: bool,
+    // Drive consent covers exactly one prompt, even if the caller keeps the session alive.
+    one_shot: bool,
     // Taken on enqueue. Even two simultaneous UI clicks can send only one reply.
     pending: Option<String>,
 }
@@ -129,6 +175,9 @@ impl Session {
             .try_send(Command::Prompt(text))
             .map_err(|_| "session unavailable")?;
         state.busy = true;
+        if state.one_shot {
+            state.ready = false;
+        }
         Ok(())
     }
 
@@ -170,7 +219,12 @@ impl Drop for Session {
 
 pub fn start(config: Config, emit: impl FnMut(Event) + Send + 'static) -> Result<Session, String> {
     let url = config.brain.clone();
-    spawn(config, move || WsTransport::connect(&url, START_TIMEOUT), emit)
+    spawn(
+        config,
+        Options::default(),
+        move || WsTransport::connect(&url, START_TIMEOUT),
+        emit,
+    )
 }
 
 /// The managed shell supplies a private transport. No URL is parsed or opened.
@@ -179,30 +233,37 @@ pub fn start_with_transport<T: Transport + Send + 'static>(
     transport: T,
     emit: impl FnMut(Event) + Send + 'static,
 ) -> Result<Session, String> {
-    spawn(config, move || Ok(transport), emit)
+    start_with_options(config, transport, Options::default(), emit)
+}
+
+pub fn start_with_options<T: Transport + Send + 'static>(
+    config: Config,
+    transport: T,
+    options: Options,
+    emit: impl FnMut(Event) + Send + 'static,
+) -> Result<Session, String> {
+    spawn(config, options, move || Ok(transport), emit)
 }
 
 fn spawn<T: Transport>(
     config: Config,
+    options: Options,
     connect: impl FnOnce() -> Result<T, String> + Send + 'static,
     mut emit: impl FnMut(Event) + Send + 'static,
 ) -> Result<Session, String> {
-    match (&config.scope, config.mode) {
-        (_, Mode::Drive) => return Err("drive mode awaits native validation and session consent".into()),
-        (Scope::Demo, mode) if mode != Mode::DryRun => return Err("demo requires dry-run mode".into()),
-        (Scope::FullScreen { .. }, Mode::Background) => return Err("background mode requires one app".into()),
-        (Scope::FullScreen { display: 0 }, _) => return Err("invalid display".into()),
-        _ => {}
-    }
+    options.validate(&config)?;
     let (tx, rx) = sync_channel(2);
     let stop = StopToken::default();
-    let state = Arc::new(Mutex::new(State::default()));
+    let state = Arc::new(Mutex::new(State {
+        one_shot: config.mode == Mode::Drive,
+        ..State::default()
+    }));
     let worker_stop = stop.clone();
     let worker_state = state.clone();
     let worker = thread::Builder::new()
         .name("freefall-session".into())
         .spawn(move || {
-            let result = connect().and_then(|t| run(config, t, &rx, &worker_stop, &worker_state, &mut emit));
+            let result = connect().and_then(|t| run(config, options, t, &rx, &worker_stop, &worker_state, &mut emit));
             let result = if worker_stop.stopped() { Ok(()) } else { result };
             worker_stop.stop();
             if let Err(e) = &result {
@@ -221,7 +282,7 @@ fn spawn<T: Transport>(
 }
 
 #[cfg(windows)]
-fn native(scope: &Scope, stop: &StopToken) -> Result<(Backends, CaptureScope, UserMonitor), String> {
+fn native(scope: &Scope, stop: &StopToken, drive: bool) -> Result<(Backends, CaptureScope, UserMonitor), String> {
     use crate::win;
     use freefall_client_core::privacy::{TargetBinding, private_display};
     win::init()?;
@@ -234,7 +295,7 @@ fn native(scope: &Scope, stop: &StopToken) -> Result<(Backends, CaptureScope, Us
         Scope::FullScreen { .. } => None,
         Scope::Demo => unreachable!(),
     };
-    let b = win::backends_with_stop(target, stop.clone())?;
+    let b = win::session_backends(target, stop.clone(), drive)?;
     let scope = match scope {
         Scope::Private(app) => {
             let binding = target.expect("validated app");
@@ -254,12 +315,13 @@ fn native(scope: &Scope, stop: &StopToken) -> Result<(Backends, CaptureScope, Us
 }
 
 #[cfg(not(windows))]
-fn native(_: &Scope, _: &StopToken) -> Result<(Backends, CaptureScope, UserMonitor), String> {
+fn native(_: &Scope, _: &StopToken, _: bool) -> Result<(Backends, CaptureScope, UserMonitor), String> {
     Err("native capture requires Windows".into())
 }
 
 fn run<T: Transport>(
     config: Config,
+    options: Options,
     transport: T,
     rx: &Receiver<Command>,
     stop: &StopToken,
@@ -269,6 +331,7 @@ fn run<T: Transport>(
     stop.check()?;
     let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
     cfg.mode = config.mode;
+    cfg.drive_consent = options.drive_consent.is_some();
     cfg.confirm = ConfirmPolicy::Prompt;
     let (b, scope, monitor): (Backends, _, UserMonitor) = match config.scope {
         Scope::Demo => (
@@ -276,13 +339,25 @@ fn run<T: Transport>(
             CaptureScope::FullScreen { display: 1 },
             Box::new(Vec::new),
         ),
-        ref scope => native(scope, stop)?,
+        ref scope => native(scope, stop, cfg.drive_consent)?,
     };
     cfg.scope = scope;
+    let drive = cfg.scope.binding().filter(|_| cfg.drive_consent);
     let mut c = Client::new(cfg, transport, b)
         .with_stop_token(stop.clone())
         .require_local_prompt();
     c.set_user_monitor(monitor);
+    if let Some(target) = drive {
+        let deadline = Instant::now() + FOCUS_TIMEOUT;
+        while !in_front(target) {
+            stop.check()?;
+            c.poll_user()?;
+            if Instant::now() >= deadline {
+                return Err("bring the selected app to the foreground before starting drive".into());
+            }
+            thread::sleep(POLL);
+        }
+    }
     let created = c.start(START_TIMEOUT)?;
     if !c.capture_once()? {
         return Err("no shareable frame from the selected app".into());
@@ -291,15 +366,35 @@ fn run<T: Transport>(
     emit(Event::Ready(created));
     let mut last_frame = Instant::now();
     let mut pending = None;
+    let mut approval: Option<(String, Instant)> = None;
     let mut active = None;
     while !stop.stopped() {
         c.poll_user()?;
         if stop.stopped() {
             break;
         }
+        if let Some(target) = drive {
+            if let Some((id, deadline)) = &approval {
+                let front = in_front(target);
+                if front || Instant::now() >= *deadline {
+                    c.confirm(id, front && Instant::now() < *deadline)?;
+                    approval = None;
+                }
+            }
+            if c.pending_confirmation().is_none() && !in_front(target) {
+                return Err("drive stopped because the selected app lost focus".into());
+            }
+        }
         if let Ok(cmd) = rx.try_recv() {
             match cmd {
                 Command::Prompt(text) => {
+                    if options
+                        .drive_consent
+                        .as_ref()
+                        .is_some_and(|t| t.issued.elapsed() >= CONSENT_TTL)
+                    {
+                        return Err("drive consent expired before the request".into());
+                    }
                     if last_frame.elapsed() >= Duration::from_millis(250) {
                         refresh(&mut c)?;
                         last_frame = Instant::now();
@@ -307,12 +402,17 @@ fn run<T: Transport>(
                     c.send_text(&text)?;
                 }
                 Command::Confirm(id, approve) => {
-                    c.confirm(&id, approve)?;
+                    if approve && drive.is_some() && c.pending_confirmation().is_some_and(|r| r.confirm_id == id) {
+                        approval = Some((id, Instant::now() + FOCUS_TIMEOUT));
+                    } else {
+                        c.confirm(&id, approve)?;
+                    }
                 }
             }
         }
         let event = c.pump(POLL)?;
         if pending.is_some() && c.pending_confirmation().is_none() {
+            approval = None;
             state.lock().unwrap().pending = None;
             emit(Event::ConfirmClosed {
                 confirm_id: pending.take().unwrap(),
@@ -365,9 +465,59 @@ fn run<T: Transport>(
     c.stop()
 }
 
+#[cfg(windows)]
+fn in_front(target: freefall_client_core::privacy::TargetBinding) -> bool {
+    crate::win::input::in_front(target)
+}
+
+#[cfg(not(windows))]
+fn in_front(_: freefall_client_core::privacy::TargetBinding) -> bool {
+    false
+}
+
 fn refresh<T: Transport>(c: &mut Client<T>) -> Result<(), String> {
     if !c.capture_once()? {
         return Err("sharing stopped because the selected app is unavailable".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_fresh_matching_consent_allows_private_drive() {
+        let app = App {
+            name: "example".into(),
+            pid: 42,
+            start_time: 77,
+        };
+        let config = Config {
+            brain: String::new(),
+            scope: Scope::Private(app.clone()),
+            mode: Mode::Drive,
+        };
+        let mut options = Options::default();
+        assert!(options.validate(&config).is_err());
+        options.drive_consent = Some(DriveConsent::for_app(app.clone()));
+        assert!(options.validate(&config).is_ok());
+        let mut changed = config.clone();
+        changed.scope = Scope::Private(App {
+            start_time: 78,
+            ..app.clone()
+        });
+        assert!(options.validate(&changed).is_err());
+        for scope in [Scope::Demo, Scope::FullScreen { display: 1 }] {
+            changed.scope = scope;
+            assert!(options.validate(&changed).is_err());
+        }
+        for mode in [Mode::DryRun, Mode::Guide, Mode::Background] {
+            assert!(options.validate(&Config { mode, ..config.clone() }).is_err());
+        }
+        options.drive_consent.as_mut().unwrap().issued -= CONSENT_TTL;
+        assert!(options.validate(&config).is_err());
+        assert!(start(config.clone(), |_| {}).is_err());
+        assert!(start_with_transport(config, freefall_client_core::transport::mem_pair().0, |_| {}).is_err());
+    }
 }
