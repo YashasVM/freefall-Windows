@@ -136,6 +136,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m pytest -p no:cacheprovider tests/test_bridge.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup run $env:RUST_TOOLCHAIN cargo fmt --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup run $env:RUST_TOOLCHAIN cargo clippy --all-targets --locked -- -D warnings

@@ -83,7 +83,7 @@ if ($ExpectDesktop) {
 [Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
 [Runtime.InteropServices.Marshal]::ReleaseComObject($wi) | Out-Null
 
-$extractRoot = Join-Path ([IO.Path]::GetTempPath()) ("freefall-msi-verify-" + [Guid]::NewGuid().ToString('N'))
+$extractRoot = Join-Path ([IO.Path]::GetTempPath()) ("ff-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $logDirectory = Join-Path (Split-Path -Parent $ResolvedMsi) 'verification-logs'
 New-Item -ItemType Directory -Force -Path $logDirectory | Out-Null
 $extractLog = Join-Path $logDirectory 'administrative-extract.log'
@@ -166,7 +166,7 @@ try {
 } finally {
   $expectedRoot = Join-Path ([IO.Path]::GetTempPath()) (Split-Path -Leaf $extractRoot)
   if ([IO.Path]::GetFullPath($extractRoot) -ne [IO.Path]::GetFullPath($expectedRoot) -or
-      (Split-Path -Leaf $extractRoot) -notmatch '^freefall-msi-verify-[a-f0-9]{32}$') {
+      (Split-Path -Leaf $extractRoot) -notmatch '^ff-[a-f0-9]{8}$') {
     throw 'Refusing cleanup outside the generated verification directory'
   }
   if (Test-Path -LiteralPath $extractRoot) {

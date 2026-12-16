@@ -39,6 +39,7 @@ mod bench {
         target: TargetBinding,
         scope: &CaptureScope,
         messages: &Receiver<String>,
+        expected: &mut String,
         index: usize,
     ) -> Result<Value, String> {
         let start = Instant::now();
@@ -67,10 +68,11 @@ mod bench {
             .find(|e| e.title.as_deref() == Some("Press me"))
             .ok_or("fixture button missing")?;
         let observed = Instant::now();
-        let expected = format!("native-benchmark-{index}");
+        let chunk = format!("|{index}");
         backends
             .ax
-            .act(target, fields[0], &AxAction::Insert(expected.clone()))?;
+            .act(target, fields[0], &AxAction::Insert(chunk.clone()))?;
+        expected.push_str(&chunk);
         let first = Instant::now();
         backends.ax.act(target, button, &AxAction::Press)?;
         let dispatched = Instant::now();
@@ -78,7 +80,10 @@ mod bench {
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "fixture result timeout")?;
         if acknowledgment != format!("pressed name={expected}") {
-            return Err("fixture observed the wrong value or action".into());
+            return Err(format!(
+                "fixture observed {acknowledgment:?}, expected {:?}",
+                format!("pressed name={expected}")
+            ));
         }
         let end = Instant::now();
         Ok(json!({
@@ -157,13 +162,14 @@ mod bench {
             name: "freefall-fixture".into(),
         };
         let setup_ms = setup.elapsed().as_secs_f64() * 1000.0;
-        let first = sample(&mut backends, target, &scope, &rx, 0)?;
+        let mut expected = String::new();
+        let first = sample(&mut backends, target, &scope, &rx, &mut expected, 0)?;
         let mut samples = Vec::new();
         for index in 1..=23 {
             // Allow the prior edit to paint; this spacing is outside measured time.
             std::thread::sleep(Duration::from_millis(100));
             let start = Instant::now();
-            let value = match sample(&mut backends, target, &scope, &rx, index) {
+            let value = match sample(&mut backends, target, &scope, &rx, &mut expected, index) {
                 Ok(value) => value,
                 Err(error) => {
                     json!({"success": false, "error": error, "elapsed_ms": start.elapsed().as_secs_f64()*1000.0})
@@ -172,7 +178,10 @@ mod bench {
             if index > 3 {
                 samples.push(value);
             } else if value["success"] != true {
-                return Err("warmup failed; no valid baseline".into());
+                let detail = value["error"].as_str().unwrap_or("unknown error");
+                return Err(format!(
+                    "warmup {index} failed ({detail}); no valid baseline"
+                ));
             }
         }
         let succeeded = samples.iter().filter(|s| s["success"] == true).count();

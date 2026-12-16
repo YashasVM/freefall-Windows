@@ -58,7 +58,7 @@ if ($UpgradeMsiPath) {
 }
 $Registry = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
 if (Test-Path -LiteralPath $Registry) { throw 'Product is already installed; refusing to replace it.' }
-$Install = Join-Path $env:ProgramFiles ("Freefall Windows Test " + [Guid]::NewGuid().ToString('N'))
+$Install = Join-Path $env:ProgramFiles ("Freefall Test " + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $results = [Collections.Generic.List[object]]::new()
 $installed = $false
 function Run-Msi([string] $Name, [string[]] $Arguments, [switch] $ExpectFailure) {
