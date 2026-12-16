@@ -123,6 +123,15 @@ try {
         if ($IncludeLocalSpeech) { $MsiArgs.IncludeLocalSpeech = $true }
         & (Join-Path $Root 'clients\windows\packaging\build-msi.ps1') @MsiArgs
         if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 failed (exit $LASTEXITCODE)" }
+        $BuiltMsi = Join-Path $Root "clients\windows\packaging\out\Freefall-Windows-$Version-x64.msi"
+        $VerifyArgs = @{
+          MsiPath = $BuiltMsi
+          ExpectedVersion = $Version
+        }
+        if ($IncludeDesktop) { $VerifyArgs.ExpectDesktop = $true }
+        if ($IncludeLocalSpeech) { $VerifyArgs.ExpectLocalSpeech = $true }
+        & (Join-Path $Root 'clients\windows\packaging\verify-msi.ps1') @VerifyArgs
+        if ($LASTEXITCODE -ne 0) { throw "verify-msi.ps1 failed (exit $LASTEXITCODE)" }
       } finally {
         $env:PATH = $PriorPath
         $env:DOTNET_ROOT = $PriorDotnetRoot
