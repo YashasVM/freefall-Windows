@@ -8,6 +8,9 @@ __pycache__/
 runs/
 .scratch/
 .tools/
+clients/windows-desktop/node_modules/
+clients/windows-desktop/target/
+benchmarks/results/latest-local.json
 clients/windows/packaging/out/
 .DS_Store
 *.egg-info/

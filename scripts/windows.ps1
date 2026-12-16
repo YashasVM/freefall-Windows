@@ -1,0 +1,87 @@
+<#
+.SYNOPSIS
+  Reproducible Windows development commands. No desktop input is injected.
+.EXAMPLE
+  pwsh scripts/windows.ps1 setup
+  pwsh scripts/windows.ps1 test
+  pwsh scripts/windows.ps1 desktop-build
+#>
+param(
+  [Parameter(Position = 0)]
+  [ValidateSet('setup', 'check', 'test', 'build', 'desktop-build', 'benchmark', 'brain')]
+  [string] $Action = 'check',
+  [switch] $Release,
+  [string] $BenchmarkOutput = 'benchmarks/results/latest-local.json'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$Python = Join-Path $Root '.venv\Scripts\python.exe'
+$Manifest = Join-Path $Root 'clients\Cargo.toml'
+
+function Invoke-Checked {
+  param([string] $Program, [string[]] $Arguments)
+  & $Program @Arguments
+  if ($LASTEXITCODE -ne 0) { throw "$Program failed (exit $LASTEXITCODE)" }
+}
+
+Push-Location -LiteralPath $Root
+try {
+  if ($Action -eq 'setup') {
+    if (-not (Test-Path -LiteralPath $Python)) {
+      Invoke-Checked uv @('venv', '--python', '3.12', '.venv')
+    }
+    Invoke-Checked uv @('pip', 'install', '--python', $Python, '-e', '.[dev,voice,local-stt]')
+    Write-Host 'Ready. Next: pwsh scripts/windows.ps1 test'
+    return
+  }
+  if (-not (Test-Path -LiteralPath $Python)) { throw 'Run pwsh scripts/windows.ps1 setup first.' }
+  switch ($Action) {
+    'check' {
+      Invoke-Checked cargo @('check', '--locked', '--manifest-path', $Manifest, '-p', 'freefall-windows')
+      Invoke-Checked $Python @('-B', '-c', 'import freefall, win32api, win32security, ntsecuritycon, win32file, pywintypes; print("Windows brain imports OK")')
+    }
+    'test' {
+      $PriorPython = $env:FREEFALL_PYTHON
+      $PriorE2E = $env:FREEFALL_WINDOWS_E2E
+      try {
+        $env:FREEFALL_PYTHON = $Python
+        # Native desktop tests are a separate isolated-runner gate, never implicit.
+        $env:FREEFALL_WINDOWS_E2E = '0'
+        Invoke-Checked $Python @('-B', '-m', 'pytest', '-p', 'no:cacheprovider')
+        Invoke-Checked $Python @('-B', '-m', 'unittest', 'discover', '-s', 'benchmarks', '-p', 'test_*.py')
+        Invoke-Checked cargo @('test', '--locked', '--manifest-path', $Manifest, '-p', 'freefall-client-core', '-p', 'freefall-windows')
+      } finally {
+        $env:FREEFALL_PYTHON = $PriorPython
+        $env:FREEFALL_WINDOWS_E2E = $PriorE2E
+      }
+    }
+    'build' {
+      $BuildArgs = @('build', '--locked', '--manifest-path', $Manifest, '-p', 'freefall-windows')
+      if ($Release) { $BuildArgs += '--release' }
+      Invoke-Checked cargo $BuildArgs
+    }
+    'desktop-build' {
+      Push-Location -LiteralPath (Join-Path $Root 'clients\windows-desktop')
+      try {
+        Invoke-Checked npm.cmd @('ci')
+        Invoke-Checked npm.cmd @('run', 'build')
+        $BuildArgs = @('build', '--locked')
+        if ($Release) { $BuildArgs += '--release' }
+        Invoke-Checked cargo $BuildArgs
+      } finally { Pop-Location }
+    }
+    'benchmark' {
+      $Destination = [IO.Path]::GetFullPath((Join-Path $Root $BenchmarkOutput))
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
+      $Result = & $Python -B benchmarks/windows_baseline.py --label windows-working-tree
+      if ($LASTEXITCODE -ne 0) { throw 'benchmark failed' }
+      $Result | Set-Content -LiteralPath $Destination -Encoding utf8
+      Write-Host "Saved $Destination (offline component timings, not desktop latency)."
+    }
+    'brain' {
+      Invoke-Checked $Python @('-B', '-m', 'freefall.cli', 'serve', '--provider', 'fake:demo', '--decider', 'local')
+    }
+  }
+} finally { Pop-Location }

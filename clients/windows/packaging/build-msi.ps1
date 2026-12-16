@@ -20,7 +20,9 @@ param(
   [Parameter(Mandatory = $true)] [string] $PythonUrl,
   [Parameter(Mandatory = $true)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256,
   [string] $Version = "0.2.0",
-  [string] $WixVersion = "5.0.2"
+  [string] $WixVersion = "5.0.2",
+  [switch] $IncludeDesktop,
+  [switch] $IncludeLocalSpeech
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,6 +33,10 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
 $Out = Join-Path $Here "out"
 $Stage = Join-Path $Out "stage"
 
+# Resolve and constrain the cleanup target before recursively deleting anything.
+$ResolvedOut = [IO.Path]::GetFullPath($Out).TrimEnd('\')
+$ResolvedStage = [IO.Path]::GetFullPath($Stage)
+if ($ResolvedStage -ne (Join-Path $ResolvedOut 'stage')) { throw 'invalid staging directory' }
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
@@ -48,6 +54,25 @@ try {
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 
+if ($IncludeDesktop) {
+  Write-Host 'Desktop UI and native host (release)'
+  $Desktop = Join-Path $Root 'clients\windows-desktop'
+  Push-Location -LiteralPath $Desktop
+  try {
+    npm.cmd ci
+    if ($LASTEXITCODE -ne 0) { throw 'desktop npm ci failed' }
+    npm.cmd run build
+    if ($LASTEXITCODE -ne 0) { throw 'desktop frontend build failed' }
+    $PreviousRustFlags = $env:RUSTFLAGS
+    try {
+      $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
+      cargo build --release --locked
+      if ($LASTEXITCODE -ne 0) { throw 'desktop cargo build failed' }
+    } finally { $env:RUSTFLAGS = $PreviousRustFlags }
+    Copy-Item -LiteralPath (Join-Path $Desktop 'target\release\freefall-desktop.exe') -Destination $Stage
+  } finally { Pop-Location }
+}
+
 Write-Host "2/4 standalone Python, checked"
 $Archive = Join-Path $Out "python.tar.gz"
 Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
@@ -60,7 +85,8 @@ if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python\py
 
 Write-Host "3/4 brain and its pinned dependencies (wheels only)"
 $PyDir = Join-Path $Stage "brain\python"
-& $Python -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile --no-warn-script-location --only-binary=:all: $Root
+$BrainInstall = if ($IncludeLocalSpeech) { "$Root[voice,local-stt]" } elseif ($IncludeDesktop) { "$Root[voice]" } else { $Root }
+& $Python -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile --no-warn-script-location --only-binary=:all: $BrainInstall
 if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
 # Strip this machine's paths, as the macOS DMG build does:
 # - direct_url.json records the checkout this was installed from (file:///...);
@@ -79,6 +105,12 @@ Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Re
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
+& $Python -I -B -c "import win32security, win32api, ntsecuritycon, win32file, pywintypes; print('Windows ACL runtime OK')"
+if ($LASTEXITCODE -ne 0) { throw 'the bundled Windows ACL runtime does not import' }
+if ($IncludeLocalSpeech) {
+  & $Python -I -B -c "import sounddevice, onnxruntime, onnx_asr; print('Local speech runtime OK')"
+  if ($LASTEXITCODE -ne 0) { throw 'the bundled local speech runtime does not import' }
+}
 Copy-Item -LiteralPath (Join-Path $Here "freefall-brain.cmd") -Destination $Stage
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 
@@ -113,8 +145,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
   dotnet tool install --tool-path $Tools wix --version $WixVersion
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
-$Msi = Join-Path $Out "Freefall-$Version-x64.msi"
-& (Join-Path $Tools "wix.exe") build (Join-Path $Here "Freefall.wxs") -arch x64 -d "Version=$Version" -d "StageDir=$Stage" -o $Msi
+$Msi = Join-Path $Out "Freefall-Windows-$Version-x64.msi"
+$DesktopFlag = if ($IncludeDesktop) { '1' } else { '0' }
+& (Join-Path $Tools "wix.exe") build (Join-Path $Here "Freefall.wxs") -arch x64 -d "Version=$Version" -d "StageDir=$Stage" -d "Desktop=$DesktopFlag" -o $Msi
 if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 
 $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Msi).Hash

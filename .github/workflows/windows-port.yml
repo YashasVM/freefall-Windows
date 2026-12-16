@@ -1,0 +1,67 @@
+name: Windows port
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/**'
+      - 'src/**'
+      - 'scripts/windows.ps1'
+      - 'benchmarks/**'
+      - '.github/workflows/windows-port.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-port-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUST_TOOLCHAIN: '1.98.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -e '.[dev,voice]'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> $env:GITHUB_ENV
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Core and Windows tests
+        run: rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-windows
+      - name: Actual desktop fixture tests (isolated hosted runner)
+        env:
+          FREEFALL_WINDOWS_E2E: '1'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath $env:FREEFALL_PYTHON)) { throw 'missing brain Python' }
+          $lines = & rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- --list --format terse
+          if ($LASTEXITCODE -ne 0) { throw 'test listing failed' }
+          $tests = @($lines | Where-Object { $_ -match ': test$' } | ForEach-Object { $_ -replace ': test$', '' })
+          if ($tests.Count -eq 0) { throw 'no native tests discovered' }
+          foreach ($test in $tests) {
+            & rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- --exact $test --test-threads=1 --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "native test failed: $test" }
+          }
+      - name: Offline benchmark tools
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s benchmarks -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B benchmarks/windows_baseline.py --label github-windows-runner > windows-baseline.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-baseline
+          path: windows-baseline.json
+          if-no-files-found: error
