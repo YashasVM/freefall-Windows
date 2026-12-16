@@ -144,7 +144,14 @@ impl Panel {
     pub fn position(&self, w: &Window) -> Result<(), String> {
         // SAFETY: no activation and no cross-thread send to the target.
         unsafe {
-            let before = GetWindow(probe::hwnd(w.id), GW_HWNDPREV).unwrap_or(HWND_TOP);
+            let target = probe::hwnd(w.id);
+            let mut before = GetWindow(target, GW_HWNDPREV).unwrap_or(HWND_TOP);
+            // Inserting after a topmost window can promote the panel. Stay
+            // in the normal z-order band when the target is its first app.
+            let topmost = |h| GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            if before != HWND_TOP && topmost(before) && !topmost(target) {
+                before = HWND_NOTOPMOST;
+            }
             if before != self.hwnd || !IsWindowVisible(self.hwnd).as_bool() {
                 let after = if before == self.hwnd { None } else { Some(before) };
                 let mut flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER;
@@ -155,6 +162,13 @@ impl Panel {
             }
         }
         Ok(())
+    }
+
+    pub fn hide(&self) {
+        // SAFETY: only the nonactivating panel on its creating thread.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
     }
 }
 

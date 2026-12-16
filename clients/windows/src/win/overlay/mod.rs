@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::draw::{Drawing, Feedback, Overlay, PointPx, Rect};
+use freefall_client_core::draw::{Drawing, Feedback, Overlay, PointPx, Rect, Shape};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::safety::StopToken;
 use windows::Win32::Foundation::POINT;
@@ -33,6 +33,27 @@ enum Message {
     Clear(Reply),
     Preview(String, Option<PointPx>),
     Exit,
+}
+
+#[derive(Clone, Copy)]
+enum Anchor {
+    Top,
+    At(PointPx),
+}
+
+impl Anchor {
+    fn select(self, windows: Vec<winlist::RawWindow>, pid: u32, display: Rect) -> Option<winlist::RawWindow> {
+        // The first match in capture order owns this point. If its UIA read
+        // fails, never fall back to a covered window in the same process.
+        windows.into_iter().find(|raw| {
+            raw.on_screen()
+                && winlist::owner(raw).0 == pid
+                && intersection(raw.rect(), display).is_some_and(|clip| match self {
+                    Self::Top => true,
+                    Self::At(p) => contains(clip, p),
+                })
+        })
+    }
 }
 
 pub(crate) struct Renderer {
@@ -197,10 +218,30 @@ impl Scene {
             let mut dirty = false;
             // A user clear or a withdrawn preview must never wait for a new
             // UIA scan. Lookup fresh geometry only for marks being added.
-            let adding = matches!(&message, Some(Message::Draw(d, _)) if d.spec.needs_frame())
-                || matches!(&message, Some(Message::Preview(_, Some(_))));
-            if adding || (message.is_none() && active && now >= self.next_layout) {
-                dirty = self.refresh(now, adding);
+            let anchor = match &message {
+                Some(Message::Draw(d, _)) if !matches!(d.spec.shape, Shape::Clear | Shape::Erase) => {
+                    Some(if d.spec.auto_place() {
+                        Anchor::Top
+                    } else {
+                        Anchor::At(d.place.anchor)
+                    })
+                }
+                Some(Message::Preview(_, Some(p))) => Some(Anchor::At(*p)),
+                _ => None,
+            };
+            let mut ready = Ok(());
+            if let Some(anchor) = anchor {
+                if let Some(raw) = anchor.select(probe::raw_windows(), self.target.pid, self.display) {
+                    let id = raw.hwnd;
+                    dirty = self.refresh(now, Some(raw));
+                    if self.windows.first().is_none_or(|w| w.id != id) {
+                        ready = Err("draw_secure_field: cannot verify the selected window".into());
+                    }
+                } else {
+                    ready = Err("off_target_window: no selected window at that point".into());
+                }
+            } else if message.is_none() && active && now >= self.next_layout {
+                dirty = self.refresh(now, None);
             }
             for (x, y, right) in clicks.try_iter() {
                 if !active {
@@ -218,9 +259,8 @@ impl Scene {
                 Some(Message::Draw(drawing, reply)) => {
                     // Reject a failed placement without evicting any existing mark.
                     let before = self.board.clone();
-                    let result = self
-                        .board
-                        .add(*drawing, &self.windows, now, self.animate)
+                    let result = ready
+                        .and_then(|()| self.board.add(*drawing, &self.windows, now, self.animate))
                         .and_then(|()| self.paint(now));
                     match result {
                         Ok(again) => {
@@ -245,8 +285,8 @@ impl Scene {
                     if let Some(point) = point {
                         self.board.preview = self
                             .windows
-                            .iter()
-                            .find(|w| contains(w.clip, point) && !w.protected(padded([point[0], point[1], 0., 0.], 4.)))
+                            .first()
+                            .filter(|w| ready.is_ok() && !w.protected(padded([point[0], point[1], 0., 0.], 4.)))
                             .map(|w| (id, w.id, point, now));
                     } else if self.board.preview.as_ref().is_some_and(|(name, ..)| *name == id) {
                         self.board.preview = None;
@@ -277,15 +317,26 @@ impl Scene {
         self.panels.clear();
     }
 
-    fn refresh(&mut self, now: Instant, force: bool) -> bool {
+    fn refresh(&mut self, now: Instant, selected: Option<winlist::RawWindow>) -> bool {
         let mut changed = false;
-        let mut windows = Vec::new();
-        let scan = force || now >= self.next_scan;
+        let mut old = std::mem::take(&mut self.windows);
+        let previous_count = old.len();
+        let scan = now >= self.next_scan;
         self.next_layout = now + Duration::from_millis(50);
         if scan {
             self.next_scan = now + Duration::from_millis(250);
         }
-        for raw in probe::raw_windows() {
+        // Enumerate the desktop only on a new placement. During movement or
+        // animation we need geometry for our existing panels alone.
+        let selected_id = selected.as_ref().map(|w| w.hwnd);
+        let tracked = self.panels.keys().copied().filter(|id| Some(*id) != selected_id);
+        for raw in selected
+            .into_iter()
+            .chain(tracked.map(|id| probe::raw_window(probe::hwnd(id))))
+        {
+            if self.stop.stopped() {
+                break;
+            }
             if !raw.on_screen() || winlist::owner(&raw).0 != self.target.pid {
                 continue;
             }
@@ -297,22 +348,27 @@ impl Scene {
             if probe::start_time(self.target.pid) != Some(self.target.start_time) {
                 break;
             }
-            let old = self.windows.iter().find(|w| w.id == id && w.rect == rect);
-            let needs_scan = scan || old.is_none();
-            if !force && !self.panels.contains_key(&id) {
-                continue;
+            let previous = old.iter().position(|w| w.id == id).map(|i| old.swap_remove(i));
+            let moved = previous.as_ref().is_none_or(|w| w.rect != rect);
+            if moved && let Some(panel) = self.panels.get(&id) {
+                panel.hide();
+                if self.board.preview.as_ref().is_some_and(|(_, window, ..)| *window == id) {
+                    self.board.preview = None;
+                }
             }
-            let geometry = if needs_scan {
-                let Ok(read) = self.guard.scan(id, self.target, &self.stop) else {
-                    continue;
-                };
-                read
-            } else {
-                old.unwrap().scan.clone()
-            };
             // SAFETY: read-only DPI query. Coordinates are already physical.
             let scale = f64::from(unsafe { GetDpiForWindow(probe::hwnd(id)) }.max(96)) / 96.;
-            changed |= old.is_none_or(|w| w.scale != scale || w.scan.protected != geometry.protected);
+            changed |= moved || previous.as_ref().is_some_and(|w| w.scale != scale);
+            let geometry = match previous {
+                Some(w) if !moved && !scan && Some(id) != selected_id => w.scan,
+                previous => {
+                    let Ok(read) = self.guard.scan(id, self.target, &self.stop) else {
+                        continue;
+                    };
+                    changed |= previous.is_none_or(|w| w.scan.protected != read.protected);
+                    read
+                }
+            };
             let window = Window {
                 id,
                 rect,
@@ -320,16 +376,15 @@ impl Scene {
                 scale,
                 scan: geometry,
             };
-            if let Some(panel) = self.panels.get(&id)
+            if !moved
+                && let Some(panel) = self.panels.get(&id)
                 && panel.position(&window).is_err()
             {
                 continue;
             }
-            windows.push(window);
+            self.windows.push(window);
         }
-        changed |= self.windows.len() != windows.len();
-        self.windows = windows;
-        changed
+        changed || previous_count != self.windows.len()
     }
 
     fn paint(&mut self, now: Instant) -> Result<bool, String> {
@@ -371,7 +426,12 @@ impl Scene {
                 canvas.finish()?;
             }
             self.stop.check()?;
-            if probe::owner_of(probe::hwnd(w.id)).0 != self.target.pid
+            // UIA and painting may have taken time. A valid process alone
+            // does not prove that its window is still here on this desktop.
+            let raw = probe::raw_window(probe::hwnd(w.id));
+            if !raw.on_screen()
+                || raw.rect() != w.rect
+                || winlist::owner(&raw).0 != self.target.pid
                 || probe::start_time(self.target.pid) != Some(self.target.start_time)
             {
                 return Err("stale_target".into());

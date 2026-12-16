@@ -97,6 +97,7 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     overlay: Option<Box<dyn Overlay>>,
     draw_paused: bool,
+    next_layout_check: Instant,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -136,6 +137,7 @@ impl<T: Transport> Client<T> {
             monitor: None,
             overlay: None,
             draw_paused: false,
+            next_layout_check: Instant::now(),
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -871,6 +873,12 @@ impl<T: Transport> Client<T> {
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
+        // A completed guide may keep its marks visible without capturing
+        // further frames. The display and scale must still match the frame.
+        if self.overlay.is_some() && Instant::now() >= self.next_layout_check {
+            self.b.capture.validate_layout()?;
+            self.next_layout_check = Instant::now() + Duration::from_millis(250);
+        }
         if !self.b.input.held().is_empty()
             && let Err(error) = self
                 .b

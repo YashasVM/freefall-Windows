@@ -154,7 +154,7 @@ fn frame_host(pid: u32, class: &str) -> bool {
     class == winlist::FRAME_HOST_CLASS && image_path(pid).is_some_and(|p| winlist::is_frame_host_image(&p))
 }
 
-fn raw_window(h: HWND) -> RawWindow {
+pub(super) fn raw_window(h: HWND) -> RawWindow {
     // SAFETY: read-only queries on a window handle; a stale handle fails harmlessly.
     unsafe {
         let mut cloaked = 0u32;

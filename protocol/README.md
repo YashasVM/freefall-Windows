@@ -15,9 +15,11 @@ validates against the schema; binary frames carry media with a 13-byte header
   Swift type) and `examples`.
 - `x-media`, `x-modes` (`dry-run` is the default), `x-capabilities`,
   `x-client-errors` and `x-observed-via`: the enumerations clients share.
-- `x-draw`: drawing on screen (shapes, ink, the answer card): the lines, options,
-  limits and user controls. The macOS client implements it; Windows and Linux
-  are marked TODO there and do not send the `draw` capability yet.
+- `x-draw` describes shapes, ink, answer cards, limits and user controls.
+  macOS supports drawing. Windows desktop sessions advertise `draw` only
+  when overlays are enabled for a single private app. They exclude marks
+  from capture and omit `draw.visible`. The Windows CLI and Linux client
+  do not advertise drawing.
 
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
@@ -56,6 +58,10 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
+- On Windows, a private acting session can acknowledge `open` with
+  `observed.via = "app-running"` only after verifying the selected app is
+  still running. Opening a new app or folder requires a local user choice
+  outside the session. See the [Windows engine contract](../docs/WINDOWS_ENGINE_CONTRACT.md).
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
