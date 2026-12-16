@@ -1,0 +1,85 @@
+{
+  "reports": [
+    {
+      "label": "upstream-4",
+      "source_commit": "736c8378bb37fabd003f4554ce3ec6a4c71f6af8",
+      "successes": 20,
+      "attempts": 20,
+      "failures": 0,
+      "latency_population": "successful warm samples only; nearest-rank p95",
+      "metrics": {
+        "capture_jpeg_ms": {
+          "median": 2.15585,
+          "p95": 2.2461
+        },
+        "uia_query_ms": {
+          "median": 21.44185,
+          "p95": 22.3374
+        },
+        "uia_insert_ms": {
+          "median": 8.5638,
+          "p95": 8.905800000000001
+        },
+        "uia_invoke_ms": {
+          "median": 9.33275,
+          "p95": 9.747300000000001
+        },
+        "fixture_feedback_ms": {
+          "median": 1.50895,
+          "p95": 1.8483
+        },
+        "total_ms": {
+          "median": 42.88565,
+          "p95": 44.6124
+        }
+      }
+    },
+    {
+      "label": "windows-3",
+      "source_commit": "6d7a8993dde1ef6f9bd13f3f7d382dd8076529ff",
+      "successes": 20,
+      "attempts": 20,
+      "failures": 0,
+      "latency_population": "successful warm samples only; nearest-rank p95",
+      "metrics": {
+        "capture_jpeg_ms": {
+          "median": 2.50805,
+          "p95": 2.6835
+        },
+        "uia_query_ms": {
+          "median": 18.31495,
+          "p95": 19.0529
+        },
+        "uia_insert_ms": {
+          "median": 19.17395,
+          "p95": 19.6637
+        },
+        "uia_invoke_ms": {
+          "median": 15.0071,
+          "p95": 15.538400000000001
+        },
+        "fixture_feedback_ms": {
+          "median": 1.6520000000000001,
+          "p95": 2.0236
+        },
+        "total_ms": {
+          "median": 56.8703,
+          "p95": 57.7433
+        }
+      }
+    }
+  ],
+  "comparison": {
+    "first": "upstream-4",
+    "second": "windows-3",
+    "median_change_percent_second_vs_first": {
+      "capture_jpeg_ms": 16.33694366491174,
+      "uia_query_ms": -14.583163299808543,
+      "uia_insert_ms": 123.8953501950069,
+      "uia_invoke_ms": 60.80040716830515,
+      "fixture_feedback_ms": 9.480102057722274,
+      "total_ms": 32.60915947408982
+    },
+    "scope": "native component timings, no model or full agent task"
+  }
+}
