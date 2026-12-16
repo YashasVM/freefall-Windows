@@ -2,8 +2,9 @@
 
 There are two suites: an executable offline component benchmark, and a validated
 comparison tool for externally recorded desktop task trials. The common desktop
-tasks are specified in `tasks.json`; a cross-platform fixture driver is still to
-be implemented. The comparison tool does not operate Skydive or collect its data.
+tasks are specified in `tasks.json` and implemented in `fixture.html`. An agent
+integration driver remains to be implemented. The comparison tool does not
+operate Skydive or collect its data.
 
 ## Offline baseline
 
@@ -54,6 +55,23 @@ unmeasured until a separate common external task can time both products
 from the same trigger to the same visible result and record success rates.
 
 ## Desktop task comparison
+
+Open `fixture.html` locally in the same browser/version on each tested machine.
+The fixture records verified outcome and timings, and provides an explicit
+`window.benchmark.prepare(task_id)`, `start()` and `result()` API for an external
+controller. A manual Start trial click includes any delay in delivering the prompt;
+label manual measurements accordingly. Add system, repeat, platform and condition
+metadata before giving a row to the comparator. No data is sent anywhere.
+
+`test_fixture.cjs` verifies all six tasks and two negative outcomes using Playwright
+and installed Edge in headless mode. With Playwright installed in a dev tools folder:
+
+```powershell
+$env:NODE_PATH = (Resolve-Path .tools/browser-tests/node_modules).Path
+node benchmarks/test_fixture.cjs
+```
+
+These scripted checks validate the fixture and must never be reported as AI scores.
 
 `tasks.json` defines fixed-button, exact-text, scrolling, multistep-form,
 moving-target and interrupted-input recovery tasks. These are our custom tasks,

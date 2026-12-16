@@ -5,21 +5,24 @@ Public repository: https://github.com/YashasVM/freefall-Windows
 
 ## Active work and ownership
 
-- Parent / codex: integration, packaging, developer scripts, CI, benchmarks and checkpoint.
-- codex-3 / Astra 6.3: `clients/core`, Windows native source/tests; engine contract.
-- codex-4 / Astra 6.3: `clients/windows-desktop`; desktop contract.
-- codex-additional / Astra 6.3: Python source/tests and pyproject; Python contract.
+- Active integration owner (Neon continuation): [Resume Windows port integration (Neon continuation)](t3-thread://v2/e10cde79-7c26-4cdd-94e7-dc4bcecb9fc8/mcp:launch:fb9b302c434b6fc44a09386a6b3976eee5ea8918966566d17710fa0fe26801a9) (`antigravity` / Gemini 4 Neon) — integration, packaging, developer scripts, CI, benchmarks, checkpoint, and commits/pushes.
+- Prior primary thread (`codex` / `gpt-6-astra`): [Plan macOS Computer Use Windows Port](t3-thread://v2/e10cde79-7c26-4cdd-94e7-dc4bcecb9fc8/b554c82e-5cc0-4eb9-be2c-44a561516f9e) — failed at 2026-12-16 02:09:37 UTC on verified Codex usage limit exhaustion; its 15-minute idle recovery schedule (`scheduled-task:9f1674c1-1381-4dcd-98d6-1e1f9b48cd4a`) is paused.
+- codex-3 / Astra 6.3: `clients/core`, Windows native source/tests; engine contract (active).
+- codex-4 / Astra 6.3: `clients/windows-desktop`; desktop contract (active).
+- codex-additional / Astra 6.3: Python source/tests and pyproject; Python contract (active).
 
-Shared checkout. Parent commits/pushes coherent changes; children do not commit.
-Do not duplicate active delegates. Completion notifications arrive automatically.
+Shared checkout. Integration owner commits/pushes coherent changes; workers do not commit.
+Do not duplicate or interrupt healthy workers. Check worker completion via thread status after milestones, then integrate and verify.
 
-## Verified starting point
+## Verified progress
 
+- Public upstream baseline, port plan, offline benchmarks, developer scripts (`scripts/windows.ps1`), and isolated native CI workflow (`windows-port.yml`) pushed through `883a5f1`; GitHub Actions run `49698544011` succeeded.
 - Windows native cargo check passed; 68 Rust library tests passed.
 - Offline benchmark suite: nine tests and lint/format checks passed.
-- Public upstream baseline, port plan and benchmarks pushed through `229ea15`.
+- Local benchmark fixture (`benchmarks/fixture.html`, `benchmarks/test_fixture.cjs`, `benchmarks/README.md`) created and verified with headless Edge/Playwright (`PASS: six fixture tasks and two negative outcomes; no agent scores recorded.`).
 - Python 3.12 `.venv` installed with dev, voice and local-STT dependencies.
-- Full GUI port, native capture/input E2E and installer still require validation.
+- Local `.tools/dotnet`, `.tools/wix`, and `.scratch/packaging/python.tar.gz` staged; WiX syntax-only smoke build succeeded.
+- Full GUI integration, worker merges, real MSI build/install verification, native capture/input E2E and live benchmarks still require validation.
 
 ## Continuity
 

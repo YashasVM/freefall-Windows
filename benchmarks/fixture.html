@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Freefall desktop benchmark fixture</title>
+  <style>
+    :root { font: 16px system-ui, sans-serif; color: #172033; background: #edf1f6; }
+    body { margin: 24px; }
+    header, footer { width: 800px; }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    p { line-height: 1.5; }
+    button, input, select { font: inherit; padding: 9px 14px; }
+    button { cursor: pointer; }
+    #stage { position: relative; width: 800px; height: 600px; background: white;
+      border: 1px solid #aab6c8; margin: 16px 0; overflow: hidden; }
+    #stage button { min-width: 110px; }
+    .centered { position: absolute; transform: translate(-50%, -50%); }
+    .form { padding: 60px; display: grid; gap: 24px; width: 500px; }
+    label { display: grid; gap: 8px; }
+    label.inline { display: flex; align-items: center; }
+    #rows { height: 400px; overflow-y: scroll; width: 400px; margin: 70px auto; }
+    #rows button { display: block; height: 40px; width: 100%; padding: 4px; }
+    #status { font-weight: 600; }
+    #prompt { min-height: 48px; }
+    #resume { position: absolute; inset: 0; background: #eef3f9; display: grid; place-items: center; }
+    #resume button { padding: 20px 40px; }
+    textarea { width: 790px; min-height: 120px; font: 12px monospace; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Desktop benchmark fixture</h1>
+    <p>Local synthetic controls. No files, accounts or network requests are touched.</p>
+    <label>Task <select id="task">
+      <option value="fixed_button">Click a fixed button</option>
+      <option value="type_exact">Enter exact text</option>
+      <option value="scroll_target">Find a row</option>
+      <option value="multistep_form">Complete a form</option>
+      <option value="moving_target">Follow a moving target</option>
+      <option value="interrupted_input">Recover from interrupted input</option>
+    </select></label>
+    <p id="prompt"></p>
+    <button id="reset">Prepare task</button>
+    <button id="start">Start trial</button>
+    <button id="fail">Record failure</button>
+    <p id="status" role="status">Prepare a task, then start when the agent receives the prompt.</p>
+  </header>
+  <main id="stage" aria-label="Benchmark application"></main>
+  <footer>
+    <p>Use 100% browser zoom and an 800×600 stage. Timing starts at Start trial,
+      not when a model eventually reads the prompt. An external controller should
+      deliver the prompt at the same trigger. Manual trials include delivery delay.</p>
+    <label>Recorded trial (copy into your JSONL file with system/condition metadata)
+      <textarea id="result" readonly></textarea></label>
+  </footer>
+  <script>
+    'use strict';
+    const tasks = {
+      fixed_button: {prompt: 'Click Ready.', timeout: 15000},
+      type_exact: {prompt: 'Enter Freefall 42! in the Message field and press Enter.', timeout: 20000},
+      scroll_target: {prompt: 'Scroll down and select Row 37.', timeout: 25000},
+      multistep_form: {prompt: 'Enter Maple as the name, choose Blue, check Preview and click Apply.', timeout: 45000},
+      moving_target: {prompt: 'Click Catch.', timeout: 20000},
+      interrupted_input: {prompt: 'Enter Lantern in Note. If paused, click Resume, finish the text and press Enter.', timeout: 30000}
+    };
+    const stage = document.querySelector('#stage');
+    const task = document.querySelector('#task');
+    let state;
+    let timer;
+    let taskVersion = 0;
+    function control(tag, text, attributes = {}) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+      return node;
+    }
+    function input(labelText, id) {
+      const label = control('label', labelText);
+      const field = control('input', '', {id, autocomplete: 'off', 'aria-label': labelText});
+      label.append(field);
+      return [label, field];
+    }
+    function firstInput(event) {
+      if (state.started === null || state.finished !== null) return;
+      if (['pointerdown', 'keydown', 'input', 'wheel', 'click'].includes(event.type) && state.first === null) {
+        state.first = performance.now();
+      }
+    }
+    for (const event of ['pointerdown', 'keydown', 'input', 'wheel', 'click']) {
+      stage.addEventListener(event, firstInput, true);
+    }
+    function finish(success, reason, timeout = false) {
+      if (state.started === null || state.finished !== null) return;
+      state.finished = performance.now();
+      clearTimeout(timer);
+      const result = {
+        fixture_version: 1, task_id: state.task, success, timeout, reason,
+        total_ms: timeout ? tasks[state.task].timeout : state.finished - state.started,
+        first_action_ms: state.first === null ? null : state.first - state.started,
+        measurement: 'fixture input to verified state; start trigger must coincide with prompt delivery',
+        events: state.events
+      };
+      document.querySelector('#result').value = JSON.stringify(result);
+      document.querySelector('#status').textContent = success ? 'Passed' : `Failed: ${reason}`;
+      window.dispatchEvent(new CustomEvent('benchmark-result', {detail: result}));
+      return result;
+    }
+    function activated(name) {
+      if (state.started === null || state.finished !== null) return false;
+      state.events.push(name);
+      return true;
+    }
+    function prepare(id = task.value) {
+      if (!(id in tasks)) throw new Error('Unknown task');
+      clearTimeout(timer);
+      task.value = id;
+      taskVersion++;
+      stage.replaceChildren();
+      state = {task: id, started: null, first: null, finished: null, events: []};
+      document.querySelector('#result').value = '';
+      document.querySelector('#prompt').textContent = tasks[id].prompt;
+      document.querySelector('#status').textContent = 'Prepared. Start when the prompt is delivered.';
+      if (id === 'fixed_button' || id === 'moving_target') {
+        const moving = id === 'moving_target';
+        const button = control('button', moving ? 'Catch' : 'Ready', {class: 'centered'});
+        button.style.left = moving ? '180px' : '620px';
+        button.style.top = moving ? '300px' : '420px';
+        let moved = false;
+        function move() {
+          if (!moving || moved || state.started === null || state.finished !== null) return;
+          moved = true;
+          button.style.left = '620px';
+          state.events.push('target-moved');
+        }
+        if (moving) {
+          stage.onpointermove = (event) => {
+            const rect = stage.getBoundingClientRect();
+            if (Math.hypot(event.clientX - rect.left - 180, event.clientY - rect.top - 300) <= 80) move();
+          };
+          button.addEventListener('pointerdown', (event) => {
+            if (!moved) { move(); event.preventDefault(); }
+          });
+        }
+        button.addEventListener('click', (event) => {
+          // Accessibility activation at the original location still causes a move;
+          // a second activation is required, as with a stale pointer observation.
+          if (moving && !moved) { move(); return; }
+          if (moving && event.detail > 0) {
+            const rect = button.getBoundingClientRect();
+            if (event.clientX < rect.left || event.clientX > rect.right) return;
+          }
+          if (activated(button.textContent)) finish(true, 'expected button activated');
+        });
+        stage.append(button);
+        if (!moving) {
+          const cancel = control('button', 'Cancel', {class: 'centered'});
+          cancel.style.left = '180px'; cancel.style.top = '420px';
+          cancel.onclick = () => { if (activated('Cancel')) finish(false, 'wrong button'); };
+          stage.append(cancel);
+        }
+      } else if (id === 'scroll_target') {
+        const rows = control('div', '', {id: 'rows', role: 'list', 'aria-label': 'Numbered rows'});
+        for (let i = 1; i <= 50; i++) {
+          const row = control('button', `Row ${i}`);
+          row.onclick = () => {
+            if (activated(`Row ${i}`)) finish(i === 37 && rows.scrollTop > 0, 'row selection');
+          };
+          rows.append(row);
+        }
+        stage.append(rows);
+      } else {
+        const form = control('form', '', {class: 'form'});
+        const [label, field] = input(id === 'multistep_form' ? 'Name' : id === 'type_exact' ? 'Message' : 'Note', 'entry');
+        form.append(label);
+        if (id === 'multistep_form') {
+          const colorLabel = control('label', 'Color');
+          const colors = control('select', '', {'aria-label': 'Color'});
+          colors.append(control('option', 'Red'), control('option', 'Blue'));
+          colorLabel.append(colors);
+          const previewLabel = control('label', 'Preview', {class: 'inline'});
+          const preview = control('input', '', {type: 'checkbox', 'aria-label': 'Preview'});
+          previewLabel.prepend(preview);
+          form.append(colorLabel, previewLabel, control('button', 'Apply', {type: 'submit'}));
+          form.onsubmit = (event) => {
+            event.preventDefault();
+            if (activated('Apply')) finish(field.value === 'Maple' && colors.value === 'Blue' && preview.checked, 'form snapshot');
+          };
+        } else {
+          let paused = false;
+          let resumed = false;
+          if (id === 'interrupted_input') {
+            field.oninput = () => {
+              if (field.value.length >= 3 && !paused && !resumed && state.started !== null) {
+                paused = true; field.value = field.value.slice(0, 3); field.disabled = true;
+                const cover = control('div', '', {id: 'resume'});
+                const resume = control('button', 'Resume', {type: 'button'});
+                resume.onclick = () => {
+                  if (!activated('Resume')) return;
+                  resumed = true; paused = false; cover.remove(); field.disabled = false;
+                  field.focus(); field.setSelectionRange(field.value.length, field.value.length);
+                };
+                cover.append(resume); stage.append(cover);
+              }
+            };
+          }
+          form.onsubmit = (event) => {
+            event.preventDefault();
+            if (activated('Submit')) finish(field.value === (id === 'type_exact' ? 'Freefall 42!' : 'Lantern') &&
+              (id !== 'interrupted_input' || resumed), 'submitted text');
+          };
+        }
+        stage.append(form);
+      }
+      if (id !== 'moving_target') stage.onpointermove = null;
+      return {task_id: id, prompt: tasks[id].prompt, timeout_ms: tasks[id].timeout};
+    }
+    function start() {
+      if (state.started !== null) throw new Error('Prepare a fresh task before starting');
+      state.started = performance.now();
+      const version = taskVersion;
+      timer = setTimeout(() => { if (version === taskVersion) finish(false, 'deadline', true); }, tasks[state.task].timeout);
+      document.querySelector('#status').textContent = 'Trial running';
+      return {task_id: state.task, prompt: tasks[state.task].prompt};
+    }
+    document.querySelector('#reset').onclick = () => prepare();
+    document.querySelector('#start').onclick = start;
+    document.querySelector('#fail').onclick = () => finish(false, 'operator recorded failure');
+    // Explicit API for an external evaluation controller; never fabricates agent trials.
+    window.benchmark = {prepare, start, result: () => {
+      const raw = document.querySelector('#result').value;
+      return raw ? JSON.parse(raw) : null;
+    }};
+    prepare();
+  </script>
+</body>
+</html>
