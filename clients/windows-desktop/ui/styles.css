@@ -1,0 +1,111 @@
+/* Local system fonts keep the shell independent of network access. */
+:root {
+  color-scheme: light dark;
+  font: 15px/1.45 "Segoe UI Variable", "Segoe UI", sans-serif;
+  --bg: #f8f8f6; --panel: #fff; --ink: #252729; --muted: #62666b; --line: #d9dad8;
+  --tint: #fff0e6; --accent: #af3b0e; --edge: #e66a36; --primary: #242a30;
+  --solid: white; --danger: #ac2920; --warn: #ffefea; --ring: #086ac7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191b1f; --panel: #23262b; --ink: #f2f3f4; --muted: #b1b7bf; --line: #40454b;
+    --tint: #452a21; --accent: #ffac84; --edge: #ff905c; --primary: #ff9967;
+    --solid: #221e1b; --danger: #ffaca6; --warn: #452a2a; --ring: #81c0ff;
+  }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; color: var(--ink); background: var(--bg) }
+main { width: min(100% - 64px, 740px); margin: 0 auto; padding-block: 28px 18px }
+header, .identity, .row, .buttons, button, #sharing, footer, .aside, .modes span {
+  display: flex; align-items: center; gap: 8px;
+}
+header { padding: 13px 28px; border-bottom: 1px solid var(--line); background: var(--panel) }
+.identity { font-size: 20px; font-weight: 660; letter-spacing: -.65px; margin-right: auto }
+#sharing { color: var(--muted); margin-right: 10px; font-size: 13px }
+#sharing strong { font-weight: 520 }
+#sharing span { background: currentColor; width: 8px; height: 8px; border-radius: 50% }
+#sharing.live { color: var(--accent); background: var(--tint); border-radius: 22px; padding: 5px 12px }
+.lucide { flex: none; width: 18px; height: 18px; stroke-width: 1.8 }
+h1, h2, p, blockquote { margin: 0; overflow-wrap: anywhere }
+h1 { font-size: clamp(24px, 3.8vw, 30px); font-weight: 640; letter-spacing: -.85px }
+h2 { font-size: 21px; font-weight: 630; letter-spacing: -.4px }
+p, footer, small, #shortcut { color: var(--muted) }
+p { margin-top: 6px }
+#welcome { display: flex; align-items: center; justify-content: space-between; gap: 18px }
+#welcome p { max-width: 510px }
+.trail { width: 155px; flex-shrink: 0; color: var(--edge) }
+button, input, select, textarea { font: inherit; color: inherit }
+button, input, select, .editor { background: var(--panel); border: 1px solid var(--line); border-radius: 10px }
+button { font-weight: 570; cursor: pointer; padding: 9px 16px; justify-content: center; min-height: 38px }
+button:hover:enabled { filter: brightness(.94) }
+button:active:enabled { transform: translateY(1px) }
+button:disabled, input:disabled, select:disabled, .modes label:has(input:disabled) { opacity: .58; cursor: default }
+button.primary, button.danger { background: var(--primary); color: var(--solid); border-color: transparent }
+button.danger { background: var(--danger); min-width: 100px }
+button.icon, button.quiet { padding: 4px 7px; border-color: transparent; background: transparent; min-height: 30px }
+button.icon { width: 36px; height: 36px }
+button.quiet { font-size: 13px; color: var(--accent); gap: 6px }
+button.quiet .lucide { width: 15px; height: 15px }
+button:is(.quiet,.icon):hover:enabled { background: var(--tint) }
+:focus-visible, .modes label:has(:focus-visible), .editor:focus-within { outline: 2px solid var(--ring); outline-offset: 3px }
+.row { justify-content: space-between }
+.section, .modes, #options label, #key-box > .row { margin-top: 21px }
+label, legend { font-weight: 600; display: block; font-size: 14px }
+fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0 }
+legend { padding: 0; margin-bottom: 9px }
+select, input:not([type="radio"]) { display: block; margin-top: 6px; padding: 11px 12px; width: 100% }
+.select { position: relative }
+.select .lucide { position: absolute; top: 14px; left: 14px; pointer-events: none; color: var(--muted) }
+.select select { padding-left: 42px }
+.hint, #results, #context, #review-context, #approval-context, footer, #shortcut { font-size: 13px }
+.modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px }
+.modes label { position: relative; cursor: pointer; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel) }
+.modes label:has(:checked) { background: var(--tint); border-color: var(--edge); box-shadow: inset 0 0 0 .5px var(--edge); color: var(--accent) }
+.modes input { position: absolute; right: 10px; top: 12px; accent-color: var(--accent) }
+.modes small { font-weight: 430; margin-top: 4px; display: block; font-size: 13px }
+#provider { max-width: 70%; overflow-wrap: anywhere; text-align: right }
+.editor { padding: 12px; margin-top: 6px; border-radius: 15px; box-shadow: 0 4px 14px #10111406 }
+textarea { width: 100%; background: transparent; border: 0; resize: vertical; min-height: 65px; outline: 0 !important; display: block; padding: 3px 4px; margin-bottom: 6px }
+textarea::placeholder { color: var(--muted) }
+#shortcut { margin-left: auto; margin-right: 4px }
+kbd { font: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px }
+footer { margin-top: 20px; justify-content: center }
+#activity { padding: 16px 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px }
+.transcript { max-height: 175px; overflow-y: auto; margin-block: 8px }
+#question, #replies p, blockquote { white-space: pre-wrap; unicode-bidi: plaintext }
+#replies p { color: var(--ink) }
+#results { margin: 0 }
+[role="alert"] { color: var(--danger); background: var(--warn); padding: 10px 13px; border-radius: 8px; overflow-wrap: anywhere }
+#alert { margin-bottom: 16px }
+dialog { width: min(460px, 92vw); max-height: 92vh; overflow: auto; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 24px; box-shadow: 0 16px 80px #090f1933 }
+dialog::backdrop { background: #15191f77 }
+.buttons { justify-content: flex-end; margin-top: 24px }
+blockquote, .aside { padding: 14px; background: var(--bg); border-radius: 10px; margin: 16px 0 }
+blockquote { max-height: 30vh; overflow-y: auto }
+#disclosure { color: var(--ink) }
+#stop-note { margin-top: 12px }
+.aside { font-size: 13px; align-items: flex-start; gap: 10px }
+#key-box label { margin: 0 }
+#halt { margin-right: auto }
+#speech label { margin-top: 18px }
+#speech progress { width: 100%; accent-color: var(--edge) }
+#voice-status { font-weight: 600; color: var(--accent) }
+#voice-error { margin-top: 12px }
+#example { margin-right: auto }
+@media (max-width: 660px) {
+  main { width: calc(100% - 36px); padding-top: 18px }
+  header { padding: 9px 16px }
+  .trail, #shortcut, .modes .lucide { display: none }
+  .modes { gap: 6px }
+  .modes label { padding: 9px }
+  .modes input { position: static; margin: 1px 0 4px }
+  .modes small { font-size: 12px }
+}
+@media (forced-colors: active) {
+  .modes label:has(:checked) { border: 2px solid Highlight }
+  #sharing.live { border: 1px solid Highlight }
+}
+@media (prefers-reduced-motion: reduce) {
+  button:active:enabled { transform: none }
+}

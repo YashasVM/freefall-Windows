@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Freefall</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./main.ts"></script>
+</head>
+<body>
+  <header>
+    <div class="identity"><img src="./mark.svg" alt="" width="28" height="28">Freefall</div>
+    <div id="sharing" role="status"><span></span><strong id="privacy">Sharing off</strong></div>
+    <button id="settings" aria-label="Settings" title="Settings" class="icon"><i data-lucide="settings-2"></i></button>
+  </header>
+  <main>
+    <div id="alert" role="alert" hidden></div>
+    <section id="welcome" aria-labelledby="heading">
+      <div>
+        <h1 id="heading">What would you like to do?</h1>
+        <p>Try the offline sample or pick one app. You’ll review exactly what’s shared before each task.</p>
+      </div>
+      <svg class="trail" aria-hidden="true" viewBox="0 0 180 80" fill="none">
+        <path d="M3 68C44 76 89 32 72 18C50 1 21 56 75 58C102 59 121 33 143 31" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 6"/>
+        <path d="m134 13 29 9q12 4 11 18a18 18 0 0 1-35 0Z" fill="#f66c39"/>
+        <ellipse cx="153" cy="31" rx="7" ry="4" transform="rotate(-38 153 31)" fill="#fff" opacity=".5"/>
+      </svg>
+    </section>
+    <section id="activity" aria-labelledby="status" hidden>
+      <div class="row">
+        <h2 id="status" aria-live="polite" tabindex="-1"></h2>
+        <button id="clear" type="button" class="icon" aria-label="Clear last task" title="Clear last task"><i data-lucide="x"></i></button>
+        <button id="stop" type="button" class="danger" hidden><i data-lucide="square"></i>Stop</button>
+      </div>
+      <p id="context"></p>
+      <div class="transcript" tabindex="0" aria-label="Last task">
+        <p id="question"></p>
+        <div id="replies" role="log" aria-label="Freefall replies"></div>
+        <p id="error" role="alert" hidden></p>
+      </div>
+      <div class="row">
+        <p id="results"></p>
+        <button type="button" id="retry" class="quiet" hidden><i data-lucide="rotate-ccw"></i>Review again</button>
+      </div>
+    </section>
+    <form id="request">
+      <fieldset id="compose" disabled>
+        <div class="row section">
+          <label for="target">Share with Freefall</label>
+          <button id="refresh" type="button" class="quiet"><i data-lucide="refresh-cw"></i>Refresh apps</button>
+        </div>
+        <div class="select">
+          <i data-lucide="app-window"></i>
+          <select id="target" aria-describedby="scope-note"><option value="demo">Sample workspace</option></select>
+        </div>
+        <p id="scope-note" class="hint"></p>
+        <fieldset class="modes">
+          <legend>How should Freefall help?</legend>
+          <label><input type="radio" name="mode" value="dry-run" checked><span><i data-lucide="scan-eye"></i>Dry run</span><small>Preview only</small></label>
+          <label><input type="radio" name="mode" value="guide"><span><i data-lucide="signpost"></i>Guide</span><small>Explain each step</small></label>
+          <label><input type="radio" name="mode" value="background"><span><i data-lucide="layers"></i>Background</span><small>Act in this app</small></label>
+        </fieldset>
+        <div class="row section">
+          <label for="text">Your request</label>
+          <button type="button" class="quiet" id="provider" title="Change provider in Settings"></button>
+        </div>
+        <div class="editor">
+          <textarea id="text" rows="3" maxlength="4000" placeholder="Describe a task…" aria-describedby="shortcut"></textarea>
+          <div class="row">
+            <button id="voice" type="button" class="icon" title="Dictate a request locally" aria-label="Dictate a request locally"><i data-lucide="mic"></i></button>
+            <button id="example" type="button" class="quiet">Use example</button>
+            <span id="shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
+            <button class="primary" id="submit" type="submit">Review task<i data-lucide="arrow-right"></i></button>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+    <footer><i data-lucide="shield-check"></i><span>Stop from the tray or press Esc twice. Closing this window stops sharing.</span></footer>
+  </main>
+  <dialog id="review" aria-labelledby="review-title" aria-describedby="disclosure">
+    <h2 id="review-title">Review your task</h2>
+    <p id="review-context"></p>
+    <blockquote id="review-text"></blockquote>
+    <p id="disclosure"></p>
+    <p id="stop-note" class="hint">Sharing ends with this task. Use Stop or press Esc twice. Elevated apps may block the shortcut.</p>
+    <div class="buttons"><button id="cancel" autofocus>Cancel</button><button class="primary" id="start">Share and start</button></div>
+  </dialog>
+  <dialog id="speech" aria-labelledby="voice-title" aria-describedby="voice-notice">
+    <div class="row">
+      <h2 id="voice-title">Dictate a request</h2>
+      <button type="button" class="icon" id="voice-close" aria-label="Close dictation"><i data-lucide="x"></i></button>
+    </div>
+    <p id="voice-notice">Audio stays on this PC. Record for up to 30 seconds, then edit the transcript before sharing it. Losing focus cancels recording.</p>
+    <fieldset id="voice-choices">
+      <label for="microphone">Microphone</label>
+      <select id="microphone"></select>
+      <label for="speech-model">On-device speech model</label>
+      <select id="speech-model"></select>
+      <p id="model-status" class="hint"></p>
+      <div class="row">
+        <button id="uninstall" class="quiet" hidden>Remove model</button>
+        <button id="scan" class="quiet">Refresh devices</button>
+      </div>
+    </fieldset>
+    <p id="voice-status" role="status"></p>
+    <progress id="download-progress" max="100" hidden></progress>
+    <p id="voice-error" role="alert" hidden></p>
+    <div class="buttons">
+      <button id="voice-cancel">Cancel</button>
+      <button id="install" class="primary" hidden>Download model</button>
+      <button id="record" class="primary" disabled>Start recording</button>
+      <button id="finish" class="danger" hidden>Transcribe</button>
+    </div>
+  </dialog>
+  <dialog id="approval" aria-labelledby="approval-title" aria-describedby="summary expires">
+    <h2 id="approval-title">Allow this action?</h2>
+    <p id="approval-context"></p>
+    <blockquote id="summary" tabindex="0"></blockquote>
+    <p id="expires"></p>
+    <div class="buttons">
+      <button id="halt" class="quiet">Stop task</button>
+      <button id="deny" autofocus>Deny</button>
+      <button class="primary" id="allow">Allow once</button>
+    </div>
+  </dialog>
+  <dialog id="preferences" aria-labelledby="settings-title">
+    <form id="options" autocomplete="off">
+      <div class="row"><h2 id="settings-title">Settings</h2><button type="button" class="icon" id="dismiss" aria-label="Close settings"><i data-lucide="x"></i></button></div>
+      <label for="vendor">Planner</label>
+      <select id="vendor">
+        <option value="fake">Offline demo</option>
+        <optgroup label="Local servers"><option value="ollama">Ollama</option><option value="lmstudio">LM Studio</option><option value="vllm">vLLM</option></optgroup>
+        <optgroup label="Online providers"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option></optgroup>
+      </select>
+      <p id="vendor-info" class="hint"></p>
+      <div id="model-box">
+        <label for="model">Vision model ID</label>
+        <input id="model" type="text" spellcheck="false" maxlength="160" placeholder="Enter the model ID from your provider">
+      </div>
+      <div id="key-box" hidden>
+        <div class="row"><label for="key">API key</label><button type="button" class="quiet" id="forget" hidden>Remove saved key</button></div>
+        <input id="key" type="password" autocomplete="new-password" spellcheck="false" maxlength="2560" aria-describedby="key-note">
+        <p class="hint" id="key-note">Stored in Windows Credential Manager for your account.</p>
+      </div>
+      <p class="aside"><i data-lucide="shield-check"></i>Safety checks run locally. Drive is disabled. Freefall keeps only the last task in this window until you clear it or quit.</p>
+      <p role="alert" id="settings-error" hidden></p>
+      <div class="buttons"><button type="button" id="back">Cancel</button><button class="primary" id="save" type="submit">Save settings</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

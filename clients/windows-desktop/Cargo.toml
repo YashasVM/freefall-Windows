@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "freefall-desktop"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+cpal = "=0.18.2"
+tauri = { version = "=2.13.1", features = ["tray-icon", "custom-protocol"] }
+tauri-plugin-single-instance = "=2.5.5"
+freefall-client-core = { path = "../core" }
+freefall-windows = { path = "../windows" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security_Credentials",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+zeroize = "=1.8.2"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+

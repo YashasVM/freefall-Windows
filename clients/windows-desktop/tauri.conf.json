@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Freefall",
+  "version": "0.2.0",
+  "identifier": "in.yash0.freefall.windows",
+  "build": { "frontendDist": "dist" },
+  "app": {
+    "windows": [{
+      "label": "main", "title": "Freefall", "width": 820, "height": 740,
+      "minWidth": 500, "minHeight": 580, "center": true,
+      "dragDropEnabled": false, "devtools": false
+    }],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'",
+      "capabilities": [
+        { "identifier": "desktop", "windows": ["main"], "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"] }
+      ]
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}
