@@ -5,14 +5,19 @@ Public repository: https://github.com/YashasVM/freefall-Windows
 
 ## Active work and ownership
 
-- Active integration owner (Neon continuation): [Resume Windows port integration (Neon continuation)](t3-thread://v2/e10cde79-7c26-4cdd-94e7-dc4bcecb9fc8/mcp:launch:fb9b302c434b6fc44a09386a6b3976eee5ea8918966566d17710fa0fe26801a9) (`antigravity` / Gemini 4 Neon) — integration, packaging, developer scripts, CI, benchmarks, checkpoint, and commits/pushes.
+- Active integration owner: primary Codex thread resumed at 2026-12-16 07:00 UTC after the clean [Neon handoff](t3-thread://v2/e10cde79-7c26-4cdd-94e7-dc4bcecb9fc8/mcp:launch:fb9b302c434b6fc44a09386a6b3976eee5ea8918966566d17710fa0fe26801a9). Parent owns integration, packaging, CI, benchmarks and commits/pushes.
 - Prior primary thread (`codex` / `gpt-6-astra`): [Plan macOS Computer Use Windows Port](t3-thread://v2/e10cde79-7c26-4cdd-94e7-dc4bcecb9fc8/b554c82e-5cc0-4eb9-be2c-44a561516f9e) — failed at 2026-12-16 02:09:37 UTC on verified Codex usage limit exhaustion; its 15-minute idle recovery schedule (`scheduled-task:9f1674c1-1381-4dcd-98d6-1e1f9b48cd4a`) is paused.
 - codex-3 / Astra 6.3: `clients/core`, Windows native source/tests; engine contract (**completed** at 2026-12-16 02:21:35 UTC; integrated in `0558c31`).
 - codex-4 / Astra 6.3: `clients/windows-desktop`; desktop contract (**completed** at 2026-12-16 02:24:35 UTC; integrated in `0d37224`).
 - codex-additional / Astra 6.3: Python source/tests and pyproject; Python contract (**completed** at 2026-12-16 02:26:21 UTC; integrated prior to `0d37224`).
 
 Shared checkout. Integration owner commits/pushes coherent changes; workers do not commit.
-All three parallel implementation workers have completed and been integrated.
+First-round workers completed and were integrated. A second round started at
+07:01 UTC: codex-3 owns native overlays/drawing and consented drive; codex-4 owns
+desktop workflows, history/routines/settings and integration; codex-additional
+owns voice.rs, ui/voice.ts, new speech.rs and Python voice fixes. Desktop main,
+controller, bridge and manifests belong to codex-4; coordinate voice integration
+through docs/WINDOWS_VOICE_CONTRACT.md. Parent owns installer validation and benchmarks.
 
 ## Verified progress
 
