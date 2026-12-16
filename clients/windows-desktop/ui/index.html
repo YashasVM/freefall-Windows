@@ -11,6 +11,8 @@
   <header>
     <div class="identity"><img src="./mark.svg" alt="" width="28" height="28">Freefall</div>
     <div id="sharing" role="status"><span></span><strong id="privacy">Sharing off</strong></div>
+    <button id="library" class="quiet" aria-haspopup="dialog"><i data-lucide="book-open"></i>Library</button>
+    <button id="help" aria-label="Quick start" title="Quick start" class="icon" aria-haspopup="dialog"><i data-lucide="circle-help"></i></button>
     <button id="settings" aria-label="Settings" title="Settings" class="icon"><i data-lucide="settings-2"></i></button>
   </header>
   <main>
@@ -33,13 +35,19 @@
         <button id="stop" type="button" class="danger" hidden><i data-lucide="square"></i>Stop</button>
       </div>
       <p id="context"></p>
+      <div id="marks" class="actions" hidden>
+        <button id="toggle-marks" class="quiet">Pause drawings</button>
+        <button id="clear-marks" class="quiet">Clear marks</button>
+      </div>
       <div class="transcript" tabindex="0" aria-label="Last task">
         <p id="question"></p>
         <div id="replies" role="log" aria-label="Freefall replies"></div>
         <p id="error" role="alert" hidden></p>
+        <p id="task-warning" role="status" hidden></p>
       </div>
       <div class="row">
         <p id="results"></p>
+        <button type="button" id="save-routine" class="quiet" hidden>Save routine</button>
         <button type="button" id="retry" class="quiet" hidden><i data-lucide="rotate-ccw"></i>Review again</button>
       </div>
     </section>
@@ -47,18 +55,23 @@
       <fieldset id="compose" disabled>
         <div class="row section">
           <label for="target">Share with Freefall</label>
-          <button id="refresh" type="button" class="quiet"><i data-lucide="refresh-cw"></i>Refresh apps</button>
+          <div class="actions">
+            <button id="open-local" type="button" class="quiet" aria-haspopup="dialog">Open app or folder</button>
+            <button id="refresh" type="button" class="quiet"><i data-lucide="refresh-cw"></i>Refresh apps</button>
+          </div>
         </div>
         <div class="select">
           <i data-lucide="app-window"></i>
           <select id="target" aria-describedby="scope-note"><option value="demo">Sample workspace</option></select>
         </div>
         <p id="scope-note" class="hint"></p>
+        <p id="launch-status" role="status" class="hint" hidden></p>
         <fieldset class="modes">
           <legend>How should Freefall help?</legend>
           <label><input type="radio" name="mode" value="dry-run" checked><span><i data-lucide="scan-eye"></i>Dry run</span><small>Preview only</small></label>
           <label><input type="radio" name="mode" value="guide"><span><i data-lucide="signpost"></i>Guide</span><small>Explain each step</small></label>
           <label><input type="radio" name="mode" value="background"><span><i data-lucide="layers"></i>Background</span><small>Act in this app</small></label>
+          <label><input type="radio" name="mode" value="drive"><span><i data-lucide="mouse-pointer-2"></i>Drive</span><small>Use my controls</small></label>
         </fieldset>
         <div class="row section">
           <label for="text">Your request</label>
@@ -77,17 +90,41 @@
     </form>
     <footer><i data-lucide="shield-check"></i><span>Stop from the tray or press Esc twice. Closing this window stops sharing.</span></footer>
   </main>
+  <dialog id="launcher" aria-labelledby="launch-title">
+    <h2 id="launch-title">Open an app or folder</h2>
+    <p>Windows will open your selection. Sharing stays off until you choose an app and approve a task.</p>
+    <label for="launch-choice" class="section">Open on this PC</label>
+    <select id="launch-choice">
+      <optgroup label="Apps"><option>Notepad</option><option>Calculator</option><option>File Explorer</option></optgroup>
+      <optgroup label="Folders"><option>Downloads</option><option>Documents</option><option>Pictures</option><option>Desktop</option></optgroup>
+    </select>
+    <p id="launch-error" role="alert" hidden></p>
+    <div class="buttons"><button id="launch-cancel" autofocus>Cancel</button><button id="launch" class="primary">Open</button></div>
+  </dialog>
+  <dialog id="intro" aria-labelledby="intro-title">
+    <h2 id="intro-title">Get started with Freefall</h2>
+    <ol class="steps">
+      <li><strong>Try the offline sample.</strong> Select the sample workspace and review a scripted dry run. Freefall won’t capture your windows or send input.</li>
+      <li><strong>Choose a planner.</strong> In Settings, use a local vision model or an online provider. Online providers may receive your request, app screenshots and accessibility text.</li>
+      <li><strong>Pick one app.</strong> Refresh apps if needed. Dry run previews actions. Guide shows instructions. Background can act in that app. Drive uses your mouse and keyboard with separate permission.</li>
+      <li><strong>Stay in control.</strong> Check the review before every task. Stop from the tray, close this window or press Esc twice. Elevated apps can block the shortcut.</li>
+    </ol>
+    <p>History and sharing saved context are off by default. Manage saved content in Library.</p>
+    <div class="buttons"><button id="intro-close" autofocus>Close</button><button id="intro-model">Settings</button><button id="intro-demo" class="primary">Review sample</button></div>
+  </dialog>
   <dialog id="review" aria-labelledby="review-title" aria-describedby="disclosure">
-    <h2 id="review-title">Review your task</h2>
+    <h2 id="review-title" tabindex="-1">Review your task</h2>
     <p id="review-context"></p>
-    <blockquote id="review-text"></blockquote>
+    <blockquote id="review-text" tabindex="0"></blockquote>
+    <ol id="review-steps" class="steps" hidden></ol>
     <p id="disclosure"></p>
+    <label class="aside" id="drive-box" hidden><input id="drive-consent" type="checkbox">I allow Freefall to use my pointer and keyboard in this app for this task only.</label>
     <p id="stop-note" class="hint">Sharing ends with this task. Use Stop or press Esc twice. Elevated apps may block the shortcut.</p>
     <div class="buttons"><button id="cancel" autofocus>Cancel</button><button class="primary" id="start">Share and start</button></div>
   </dialog>
   <dialog id="speech" aria-labelledby="voice-title" aria-describedby="voice-notice">
     <div class="row">
-      <h2 id="voice-title">Dictate a request</h2>
+      <h2 id="voice-title">Voice</h2>
       <button type="button" class="icon" id="voice-close" aria-label="Close dictation"><i data-lucide="x"></i></button>
     </div>
     <p id="voice-notice">Audio stays on this PC. Record for up to 30 seconds, then edit the transcript before sharing it. Losing focus cancels recording.</p>
@@ -116,6 +153,7 @@
     <h2 id="approval-title">Allow this action?</h2>
     <p id="approval-context"></p>
     <blockquote id="summary" tabindex="0"></blockquote>
+    <p id="resume-drive" hidden>After approval, return to the selected app within 15 seconds and before approval expires.</p>
     <p id="expires"></p>
     <div class="buttons">
       <button id="halt" class="quiet">Stop task</button>
@@ -127,25 +165,91 @@
     <form id="options" autocomplete="off">
       <div class="row"><h2 id="settings-title">Settings</h2><button type="button" class="icon" id="dismiss" aria-label="Close settings"><i data-lucide="x"></i></button></div>
       <label for="vendor">Planner</label>
-      <select id="vendor">
+      <select id="vendor" aria-describedby="vendor-info">
         <option value="fake">Offline demo</option>
+        <option value="chatgpt">ChatGPT plan via Codex</option>
         <optgroup label="Local servers"><option value="ollama">Ollama</option><option value="lmstudio">LM Studio</option><option value="vllm">vLLM</option></optgroup>
-        <optgroup label="Online providers"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option></optgroup>
+        <optgroup label="Online providers"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option><option value="vercel">Vercel AI Gateway</option></optgroup>
       </select>
       <p id="vendor-info" class="hint"></p>
+      <button type="button" class="quiet" id="check-plan" hidden>Check Codex sign-in</button>
       <div id="model-box">
         <label for="model">Vision model ID</label>
-        <input id="model" type="text" spellcheck="false" maxlength="160" placeholder="Enter the model ID from your provider">
+        <input id="model" type="text" list="model-list" spellcheck="false" maxlength="160" placeholder="Enter the model ID from your provider">
+        <datalist id="model-list"></datalist>
+        <button type="button" class="quiet" id="load-models" hidden>Load models</button>
       </div>
+      <p class="hint" role="status" id="model-info"></p>
       <div id="key-box" hidden>
         <div class="row"><label for="key">API key</label><button type="button" class="quiet" id="forget" hidden>Remove saved key</button></div>
         <input id="key" type="password" autocomplete="new-password" spellcheck="false" maxlength="2560" aria-describedby="key-note">
         <p class="hint" id="key-note">Stored in Windows Credential Manager for your account.</p>
       </div>
-      <p class="aside"><i data-lucide="shield-check"></i>Safety checks run locally. Drive is disabled. Freefall keeps only the last task in this window until you clear it or quit.</p>
+      <fieldset class="privacy-fields">
+        <legend>Privacy and context</legend>
+        <label><input type="checkbox" id="history-on">Save the last 100 requests on this PC</label>
+        <p class="hint">Includes the app, planner, time and task results. Excludes screenshots, audio and replies. Turning history off keeps saved entries. Delete them in Library.</p>
+        <label><input type="checkbox" id="recent-on">Share up to 12 recent requests across apps</label>
+        <label><input type="checkbox" id="memory-on">Share saved preferences from Memory</label>
+        <label><input type="checkbox" id="notes-on">Share notes for the selected app</label>
+        <p class="hint">Shared context goes to your chosen planner. The sample runs without saved context. Avoid saving secrets.</p>
+      </fieldset>
+      <fieldset class="privacy-fields">
+        <legend>On screen</legend>
+        <label><input type="checkbox" id="companion">Show the companion during app tasks</label>
+      </fieldset>
       <p role="alert" id="settings-error" hidden></p>
       <div class="buttons"><button type="button" id="back">Cancel</button><button class="primary" id="save" type="submit">Save settings</button></div>
     </form>
+  </dialog>
+  <dialog id="collection" aria-labelledby="collection-title">
+    <div class="row">
+      <h2 id="collection-title">Library</h2>
+      <button class="icon" id="library-close" aria-label="Close library"><i data-lucide="x"></i></button>
+    </div>
+    <nav aria-label="Library sections">
+      <button data-page="history">History</button><button data-page="routines" id="library-routines">Routines</button>
+      <button data-page="notes">App notes</button><button data-page="memory">Memory</button>
+    </nav>
+    <p id="library-hint" class="hint"></p>
+    <p id="library-error" role="alert" hidden></p>
+    <p id="library-status" role="status"></p>
+    <fieldset id="library-content">
+      <form id="note-form" hidden>
+        <label for="note-app">App name</label>
+        <input id="note-app" required maxlength="256" list="app-list" placeholder="As shown in the app picker">
+        <datalist id="app-list"></datalist>
+        <label for="note-line">Add a note</label>
+        <input id="note-line" required maxlength="200" placeholder="For example, use a 14 point font">
+        <button class="primary">Save note</button>
+      </form>
+      <form id="memory-form" hidden>
+        <label for="memory-text">Preferences for all apps</label>
+        <textarea rows="6" id="memory-text" maxlength="1500" placeholder="For example, keep replies brief."></textarea>
+        <button class="primary">Save preferences</button>
+      </form>
+      <button id="library-clear" class="quiet" hidden></button>
+      <div id="library-items"></div>
+    </fieldset>
+  </dialog>
+  <dialog id="routine-edit" aria-labelledby="routine-heading">
+    <form id="routine-form">
+      <h2 id="routine-heading">Save routine</h2>
+      <p id="routine-target"></p>
+      <label for="routine-name">Routine name</label>
+      <input id="routine-name" required maxlength="80" autocomplete="off">
+      <label for="routine-goal">Original request</label>
+      <input id="routine-goal" required maxlength="512">
+      <ol class="steps" id="routine-steps"></ol>
+      <p id="routine-warning" class="hint"></p>
+      <p id="routine-error" role="alert" hidden></p>
+      <div class="buttons"><button id="routine-cancel" type="button">Cancel</button><button id="routine-submit" class="primary">Save routine</button></div>
+    </form>
+  </dialog>
+  <dialog id="remove" aria-labelledby="remove-heading" aria-describedby="remove-detail">
+    <h2 id="remove-heading">Delete saved data?</h2>
+    <p id="remove-detail"></p>
+    <div class="buttons"><button id="keep" autofocus>Cancel</button><button class="danger" id="erase">Delete</button></div>
   </dialog>
 </body>
 </html>

@@ -12,6 +12,8 @@ pub enum Provider {
     Anthropic,
     Gemini,
     Openrouter,
+    Vercel,
+    Chatgpt,
 }
 
 impl Provider {
@@ -25,11 +27,16 @@ impl Provider {
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
             Self::Openrouter => "openrouter",
+            Self::Vercel => "vercel",
+            Self::Chatgpt => "chatgpt",
         }
     }
 
-    pub fn hosted(self) -> bool {
-        matches!(self, Self::Openai | Self::Anthropic | Self::Gemini | Self::Openrouter)
+    pub fn uses_api_key(self) -> bool {
+        matches!(
+            self,
+            Self::Openai | Self::Anthropic | Self::Gemini | Self::Openrouter | Self::Vercel
+        )
     }
 }
 
@@ -38,6 +45,19 @@ impl Provider {
 pub struct Settings {
     pub provider: Provider,
     pub model: String,
+    #[serde(default)]
+    pub privacy: Privacy,
+    #[serde(default)]
+    pub companion: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Privacy {
+    pub history: bool,
+    pub recent: bool,
+    pub memory: bool,
+    pub notes: bool,
 }
 
 impl Default for Settings {
@@ -45,12 +65,17 @@ impl Default for Settings {
         Self {
             provider: Provider::Fake,
             model: "demo".into(),
+            privacy: Privacy::default(),
+            companion: false,
         }
     }
 }
 
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
+        if self.privacy.recent && !self.privacy.history {
+            return Err("Enable history before sharing recent requests.".into());
+        }
         if self.provider == Provider::Fake && self.model != "demo" {
             return Err("The offline planner supports only the demo model.".into());
         }
@@ -100,6 +125,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn older_settings_remain_private_and_plan_never_needs_a_key() {
+        let mut settings: Settings = serde_json::from_str(r#"{"provider":"chatgpt","model":"default"}"#).unwrap();
+        assert_eq!(settings.privacy, Privacy::default());
+        assert!(!settings.companion);
+        assert_eq!(settings.spec(), "chatgpt:default");
+        assert!(!settings.provider.uses_api_key());
+        assert!(Provider::Vercel.uses_api_key());
+        settings.privacy.recent = true;
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
     fn strict_provider_and_model_boundary() {
         for input in [
             r#"{"provider":"codex","model":"x"}"#,
@@ -112,7 +149,8 @@ mod tests {
             assert!(
                 Settings {
                     provider: Provider::Openai,
-                    model: model.into()
+                    model: model.into(),
+                    ..Settings::default()
                 }
                 .validate()
                 .is_err()
@@ -121,7 +159,8 @@ mod tests {
         assert!(
             Settings {
                 provider: Provider::Fake,
-                model: "script".into()
+                model: "script".into(),
+                ..Settings::default()
             }
             .validate()
             .is_err()
@@ -129,7 +168,8 @@ mod tests {
         assert!(
             Settings {
                 provider: Provider::Ollama,
-                model: "local/vision:7b".into()
+                model: "local/vision:7b".into(),
+                ..Settings::default()
             }
             .validate()
             .is_ok()
@@ -144,6 +184,7 @@ mod tests {
         let settings = Settings {
             provider: Provider::Openrouter,
             model: "vendor/model".into(),
+            ..Settings::default()
         };
         Settings::default().save(&dir).unwrap();
         settings.save(&dir).unwrap();

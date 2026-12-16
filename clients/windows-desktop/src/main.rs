@@ -3,12 +3,15 @@
 mod brain;
 mod controller;
 mod credentials;
+mod library;
 mod settings;
+mod speech;
 mod voice;
 
 use controller::{Choice, Consent, Controller, State, View};
 use freefall_windows::desktop::{self, Mode};
 use serde::Serialize;
+use serde_json::json;
 use settings::{Provider, Settings};
 use std::sync::{Arc, Mutex};
 use tauri::{
@@ -43,6 +46,16 @@ fn app_choices(host: Host<'_>) -> Result<Vec<Choice>, String> {
 }
 
 #[tauri::command]
+fn open_local(host: Host<'_>, name: String) -> Result<(), String> {
+    // Only the pre-capture picker calls this. The engine accepts fixed aliases.
+    let mut state = host.lock();
+    state.idle()?;
+    desktop::open_local(&name)?;
+    state.choices(Vec::new())?;
+    Ok(())
+}
+
+#[tauri::command]
 fn key_present(provider: Provider) -> Result<bool, String> {
     Ok(credentials::read(provider)?.is_some())
 }
@@ -55,14 +68,17 @@ fn remove_key(host: Host<'_>, provider: Provider) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_settings(host: Host<'_>, settings: Settings, key: String) -> Result<(), String> {
+async fn save_settings(host: Host<'_>, settings: Settings, key: String) -> Result<(), String> {
     let mut key = credentials::Secret::new(key);
     settings.validate()?;
+    if settings.provider == Provider::Chatgpt && host.lock().settings.provider != Provider::Chatgpt {
+        library::call(&host, json!({"action": "checkPlan"})).await?;
+    }
     let mut state = host.lock();
     state.idle()?;
     if !key.is_empty() {
         credentials::write(settings.provider, &mut key)?;
-    } else if settings.provider.hosted() && credentials::read(settings.provider)?.is_none() {
+    } else if settings.provider.uses_api_key() && credentials::read(settings.provider)?.is_none() {
         return Err("Enter an API key to use this provider.".into());
     }
     settings.save(&state.dir)?;
@@ -72,8 +88,34 @@ fn save_settings(host: Host<'_>, settings: Settings, key: String) -> Result<(), 
 }
 
 #[tauri::command]
-fn prepare(host: Host<'_>, target: String, mode: Mode, text: String) -> Result<Consent, String> {
+async fn prepare(host: Host<'_>, target: String, mode: Mode, text: String) -> Result<Consent, String> {
+    // A dictated name may end in a period. The brain's own matcher resolves
+    // it, then the same immutable review as the explicit Library button runs.
+    if target != "demo"
+        && text.len() <= 4000
+        && text
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("run"))
+    {
+        let value = library::call(&host, json!({"action":"findRoutine", "text":text})).await?;
+        if !value.is_null() {
+            return review_saved(&host, &target, mode, value);
+        }
+    }
     host.lock().prepare(&target, mode, text)
+}
+
+#[tauri::command]
+async fn prepare_routine(host: Host<'_>, target: String, mode: Mode, name: String) -> Result<Consent, String> {
+    let value = library::call(&host, json!({"action": "getRoutine", "name": name})).await?;
+    review_saved(&host, &target, mode, value)
+}
+
+fn review_saved(host: &Controller, target: &str, mode: Mode, value: serde_json::Value) -> Result<Consent, String> {
+    let routine: library::Routine = serde_json::from_value(value).map_err(|_| "Invalid saved routine.")?;
+    host.lock()
+        .review(target, mode, format!("Run {}", routine.name), Some(routine))
 }
 
 #[tauri::command]
@@ -83,7 +125,9 @@ fn discard_review(host: Host<'_>, review: u32) {
 
 fn publish(app: &AppHandle, view: View) {
     if let Some(tray) = app.tray_by_id("freefall") {
-        let status = if view.sharing {
+        let status = if view.sharing && view.review.as_ref().is_some_and(|r| r.mode == Mode::Drive) {
+            "Drive · sharing and controlling one app"
+        } else if view.sharing {
             "Sharing one app"
         } else if view.active {
             "Task running"
@@ -96,15 +140,50 @@ fn publish(app: &AppHandle, view: View) {
 }
 
 #[tauri::command]
-fn start(app: AppHandle, host: Host<'_>, review: u32) -> Result<View, String> {
-    host.start(review, Arc::new(move |view| publish(&app, view)))
+fn start(app: AppHandle, host: Host<'_>, review: u32, drive: bool) -> Result<View, String> {
+    let mut previous = (false, None);
+    let focus = Mutex::new(move |view: &View, app: &AppHandle| {
+        let current = (view.sharing, view.confirmation.as_ref().map(|c| c.id.clone()));
+        if current.1.is_some() && current.1 != previous.1 {
+            show(app);
+        } else if current.0
+            && !previous.0
+            && let Some(window) = app.get_webview_window("main")
+        {
+            let _ = window.minimize();
+        }
+        previous = current;
+    });
+    host.start(
+        review,
+        drive,
+        Arc::new(move |view| {
+            if drive && let Ok(mut transition) = focus.lock() {
+                transition(&view, &app);
+            }
+            publish(&app, view)
+        }),
+    )
 }
 
 #[tauri::command]
-fn confirm(host: Host<'_>, run: u32, id: String, approved: bool) -> Result<View, String> {
+fn confirm(app: AppHandle, host: Host<'_>, run: u32, id: String, approved: bool) -> Result<View, String> {
     let mut state = host.lock();
     state.confirm(run, id, approved)?;
-    Ok(state.snapshot())
+    let view = state.snapshot();
+    drop(state);
+    if approved
+        && view.review.as_ref().is_some_and(|r| r.mode == Mode::Drive)
+        && let Some(window) = app.get_webview_window("main")
+    {
+        let _ = window.minimize();
+    }
+    Ok(view)
+}
+
+#[tauri::command]
+fn drawings(host: Host<'_>, run: u32, paused: Option<bool>) -> Result<View, String> {
+    host.lock().drawings(run, paused)
 }
 
 #[tauri::command]
@@ -140,22 +219,30 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
             initialize,
+            library::library,
             app_choices,
+            open_local,
             key_present,
             remove_key,
             save_settings,
             prepare,
+            prepare_routine,
             discard_review,
             start,
             confirm,
+            drawings,
             stop,
             voice::speech,
+            voice::preferences,
+            voice::save_preferences,
+            speech::silence,
             voice::end_speech,
             clear
         ])
         .setup(|app| {
             let state = State::new(app.path().app_local_data_dir()?);
             app.manage(Controller(Arc::new(Mutex::new(state))));
+            voice::setup(app.handle());
             let open = MenuItem::with_id(app, "open", "Open Freefall", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop task and sharing", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Freefall", true, None::<&str>)?;

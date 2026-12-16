@@ -23,7 +23,7 @@ fn scoped_picker_prevents_process_rebinding_and_raw_ids() {
     let mut restarted = second;
     restarted.start_time += 1;
     state.choices(vec![restarted]).unwrap();
-    assert!(state.begin(review.id).is_err());
+    assert!(state.begin(review.id, false).is_err());
     assert!(state.prepare(id, Mode::DryRun, "x".into()).is_err());
 }
 
@@ -35,9 +35,12 @@ fn demo_is_always_offline_and_only_dry_run() {
     state.settings = Settings {
         provider: Provider::Openai,
         model: "vision".into(),
+        ..Settings::default()
     };
     assert!(state.prepare("demo", Mode::Guide, "x".into()).is_err());
-    assert!(state.prepare(&app.id, Mode::Drive, "x".into()).is_err());
+    let drive = state.prepare(&app.id, Mode::Drive, "x".into()).unwrap();
+    assert!(state.begin(drive.id, false).is_err());
+    assert!(state.begin(drive.id, true).is_err());
     assert!(state.prepare(&app.id, Mode::DryRun, " ".into()).is_err());
     assert!(state.prepare(&app.id, Mode::DryRun, "x".repeat(4001)).is_err());
     let private = state.prepare(&app.id, Mode::Background, "x".into()).unwrap();
@@ -45,7 +48,95 @@ fn demo_is_always_offline_and_only_dry_run() {
     assert!(private.disclosure.contains("click and type"));
     let sample = state.prepare("demo", Mode::DryRun, "x".into()).unwrap();
     assert_eq!(sample.provider, "fake:demo");
-    assert!(state.begin(private.id).is_err());
+    assert!(state.begin(private.id, false).is_err());
+}
+
+#[test]
+fn drive_is_explicit_and_scoped_to_the_reviewed_process() {
+    let mut state = State::default();
+    let app = state.choices(vec![picker_app(51)]).unwrap().remove(0);
+    assert!(state.prepare(&app.id, Mode::Drive, "x".into()).is_err());
+    state.settings.provider = Provider::Ollama;
+    state.settings.model = "vision".into();
+    let guide = state.prepare(&app.id, Mode::Guide, "x".into()).unwrap();
+    assert!(state.begin(guide.id, true).is_err());
+    let drive = state.prepare(&app.id, Mode::Drive, "x".into()).unwrap();
+    assert!(drive.disclosure.contains("15 seconds"));
+    assert!(state.pending.as_ref().unwrap().drive_consent.is_none());
+    let (request, _) = state.begin(drive.id, true).unwrap();
+    assert!(request.drive_consent.is_some());
+    assert!(matches!(request.scope, Scope::Private(app) if app.pid == 51));
+    state.stop();
+    assert!(state.begin(drive.id, true).is_err());
+    assert!(state.drawings(drive.id, Some(true)).is_err());
+}
+
+#[test]
+fn routine_requires_the_exact_target_and_a_fresh_review() {
+    let mut state = State::default();
+    let id = state.choices(vec![picker_app(51)]).unwrap().remove(0).id;
+    let routine = |target| {
+        Some(Routine {
+            name: "Weekly".into(),
+            plan: json!({"target":target,"request":"Search","steps":[{"action":"plan"}]}),
+        })
+    };
+    let text = "Run Weekly";
+    assert!(
+        state
+            .review(&id, Mode::DryRun, text.into(), routine("Example"))
+            .is_err()
+    );
+    state.settings.provider = Provider::Chatgpt;
+    state.settings.model = "default".into();
+    assert!(
+        state
+            .review(&id, Mode::Background, text.into(), routine("Other"))
+            .is_err()
+    );
+    assert!(state.review(&id, Mode::Guide, text.into(), routine("Example")).is_err());
+    assert!(
+        state
+            .review(&id, Mode::DryRun, "Run Wrong".into(), routine("Example"))
+            .is_err()
+    );
+    let review = state
+        .review(&id, Mode::Background, text.into(), routine("Example"))
+        .unwrap();
+    assert!(review.disclosure.contains("ChatGPT"));
+    assert!(review.disclosure.contains("planner may take over"));
+    state.choices(vec![picker_app(51)]).unwrap();
+    assert!(state.begin(review.id, false).is_err());
+    assert!(state.candidate(review.id).is_err());
+}
+
+#[test]
+fn private_context_requires_settings_and_is_never_sent_to_the_sample() {
+    let mut state = State::default();
+    let id = state.choices(vec![picker_app(51)]).unwrap().remove(0).id;
+    let private = state.prepare(&id, Mode::DryRun, "text".into()).unwrap();
+    assert!(!private.disclosure.contains("local history"));
+    state.settings.privacy = crate::settings::Privacy {
+        history: true,
+        notes: true,
+        memory: true,
+        recent: true,
+    };
+    let private = state.prepare(&id, Mode::DryRun, "text".into()).unwrap();
+    for part in [
+        "Notes for this app",
+        "12 recent requests",
+        "saved preferences",
+        "local history",
+    ] {
+        assert!(private.disclosure.contains(part));
+    }
+    let sample = state.prepare("demo", Mode::DryRun, "text".into()).unwrap();
+    assert!(sample.disclosure.contains("local history"));
+    let prefs = &state.pending.as_ref().unwrap().settings.privacy;
+    assert!(prefs.history && !prefs.memory && !prefs.notes && !prefs.recent);
+    state.library_busy = true;
+    assert!(state.begin(sample.id, false).is_err());
 }
 
 #[test]
@@ -54,16 +145,16 @@ fn authorization_expires_and_is_invalidated_on_cancel_and_settings_change() {
     let prepare = |s: &mut State| s.prepare("demo", Mode::DryRun, "x".into()).unwrap().id;
     let id = prepare(&mut state);
     state.pending.as_mut().unwrap().expires = Instant::now();
-    assert!(state.begin(id).is_err());
+    assert!(state.begin(id, false).is_err());
     let id = prepare(&mut state);
     state.stop();
-    assert!(state.begin(id).is_err());
+    assert!(state.begin(id, false).is_err());
     let id = prepare(&mut state);
     state.idle().unwrap();
-    assert!(state.begin(id).is_err());
+    assert!(state.begin(id, false).is_err());
     let id = prepare(&mut state);
-    let (_, stop) = state.begin(id).unwrap();
-    assert!(state.begin(id).is_err());
+    let (_, stop) = state.begin(id, false).unwrap();
+    assert!(state.begin(id, false).is_err());
     assert!(state.idle().is_err());
     assert!(state.clear().is_err());
     state.stop();
@@ -74,7 +165,7 @@ fn authorization_expires_and_is_invalidated_on_cancel_and_settings_change() {
 fn confirmation_rejects_mismatch_expiration_and_wrong_run() {
     let mut state = State::default();
     let review = state.prepare("demo", Mode::DryRun, "x".into()).unwrap();
-    state.begin(review.id).unwrap();
+    state.begin(review.id, false).unwrap();
     let request = ConfirmRequest {
         confirm_id: "one".into(),
         cmd_id: None,
@@ -110,7 +201,7 @@ fn managed_demo_stop_restart_and_clear() {
             .prepare("demo", Mode::DryRun, "Show me a sample dry run.".into())
             .unwrap();
         let (tx, rx) = mpsc::channel();
-        host.start(review.id, Arc::new(move |view| tx.send(view).unwrap()))
+        host.start(review.id, false, Arc::new(move |view| tx.send(view).unwrap()))
             .unwrap();
         if cancel {
             host.lock().stop();

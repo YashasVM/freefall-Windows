@@ -32,6 +32,18 @@ PROMPT_VALUE_CHARS = 60
 # sheet or alert around it. The safety gate reads all three.
 TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog")
 ACTIONABLE = {
+    # The Rust UI Automation and AT-SPI clients keep these roles on the wire.
+    "button",
+    "field",
+    "link",
+    "tab",
+    "menuitem",
+    "cell",
+    "row",
+    "checkbox",
+    "radio",
+    "combobox",
+    "slider",
     "AXButton",
     "AXCheckBox",
     "AXRadioButton",

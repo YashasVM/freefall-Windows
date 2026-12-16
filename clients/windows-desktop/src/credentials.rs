@@ -8,7 +8,7 @@ const UNAVAILABLE: &str = "Windows Credential Manager is unavailable. Sign in to
 pub type Secret = Zeroizing<String>;
 
 fn target(provider: Provider) -> Result<Vec<u16>, String> {
-    if !provider.hosted() {
+    if !provider.uses_api_key() {
         return Err("This provider does not use a stored API key.".into());
     }
     Ok(format!("in.yash0.freefall.windows/{}\0", provider.id())
@@ -89,6 +89,7 @@ mod tests {
     fn fixed_targets_only_and_printable_keys() {
         assert!(target(Provider::Fake).is_err());
         assert!(target(Provider::Ollama).is_err());
+        assert!(target(Provider::Chatgpt).is_err());
         assert_ne!(target(Provider::Openai), target(Provider::Gemini));
         assert!(valid("a-b_c.99"));
         for s in ["", "x\0y", "x\ny", "x y", &"x".repeat(2561)] {

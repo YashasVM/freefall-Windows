@@ -54,19 +54,21 @@ button:is(.quiet,.icon):hover:enabled { background: var(--tint) }
 label, legend { font-weight: 600; display: block; font-size: 14px }
 fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0 }
 legend { padding: 0; margin-bottom: 9px }
-select, input:not([type="radio"]) { display: block; margin-top: 6px; padding: 11px 12px; width: 100% }
+select, input:not([type="radio"], [type="checkbox"]) { display: block; margin-top: 6px; padding: 11px 12px; width: 100% }
+input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; vertical-align: middle; margin: 0 6px 2px 0 }
 .select { position: relative }
 .select .lucide { position: absolute; top: 14px; left: 14px; pointer-events: none; color: var(--muted) }
 .select select { padding-left: 42px }
 .hint, #results, #context, #review-context, #approval-context, footer, #shortcut { font-size: 13px }
-.modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px }
+.modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px }
 .modes label { position: relative; cursor: pointer; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel) }
 .modes label:has(:checked) { background: var(--tint); border-color: var(--edge); box-shadow: inset 0 0 0 .5px var(--edge); color: var(--accent) }
 .modes input { position: absolute; right: 10px; top: 12px; accent-color: var(--accent) }
 .modes small { font-weight: 430; margin-top: 4px; display: block; font-size: 13px }
 #provider { max-width: 70%; overflow-wrap: anywhere; text-align: right }
 .editor { padding: 12px; margin-top: 6px; border-radius: 15px; box-shadow: 0 4px 14px #10111406 }
-textarea { width: 100%; background: transparent; border: 0; resize: vertical; min-height: 65px; outline: 0 !important; display: block; padding: 3px 4px; margin-bottom: 6px }
+textarea { width: 100%; background: transparent; border: 0; resize: vertical; min-height: 65px; display: block; padding: 3px 4px; margin-bottom: 6px }
+.editor textarea { outline: 0 }
 textarea::placeholder { color: var(--muted) }
 #shortcut { margin-left: auto; margin-right: 4px }
 kbd { font: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px }
@@ -93,14 +95,68 @@ blockquote { max-height: 30vh; overflow-y: auto }
 #voice-status { font-weight: 600; color: var(--accent) }
 #voice-error { margin-top: 12px }
 #example { margin-right: auto }
+dialog .buttons, #activity .row, header { flex-wrap: wrap }
+#preferences, #collection, #intro { width: min(580px, 94vw) }
+#options .buttons {
+  position: sticky; bottom: -24px; margin: 10px -8px -10px; padding: 12px 8px 10px;
+  background: var(--panel); border-top: 1px solid var(--line);
+}
+#options :is(input, select, button) { scroll-margin-bottom: 76px }
+#settings-error { scroll-margin-bottom: 76px }
+#options label { margin-top: 15px }
+#model-info:empty { display: none }
+#preferences .privacy-fields { margin-top: 14px }
+#preferences .privacy-fields label { margin-top: 8px }
+#collection nav, .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+#collection nav { margin-block: 16px 10px }
+#collection nav button { padding: 7px 10px; flex: 1 1 auto; font-size: 14px; white-space: nowrap }
+#collection nav [aria-pressed=true] { color: var(--accent); background: var(--tint); border-color: var(--edge) }
+#collection form label, #routine-form label { margin-top: 12px }
+#collection form button, #library-clear, #library-items { margin-top: 14px }
+#memory-text { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px }
+#library-items article { padding: 14px 0; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere }
+#library-items h3 { margin: 0; font-size: 15px; font-weight: 600 }
+#library-items p { font-size: 14px }
+#library-status, #task-warning { color: var(--accent); font-size: 14px }
+#library-items .actions { margin-top: 10px }
+.actions button { font-size: 13px; padding: 6px 10px; min-height: 32px }
+.actions select { font-size: 13px; margin-top: 0; width: auto; padding: 8px; flex: 1; min-width: 110px; max-width: 100% }
+.actions select:first-child { flex-basis: 60% }
+.steps { padding-left: 23px; overflow-wrap: anywhere }
+.steps li + li { margin-top: 10px }
+#drive-box { color: var(--ink); background: var(--tint); align-items: flex-start }
+#drive-box input { flex: none; margin-top: 2px }
+.privacy-fields { border-top: 1px solid var(--line); margin-top: 22px }
+.privacy-fields legend { padding-right: 8px; margin-bottom: 0 }
+#options .privacy-fields label { font-weight: 500; margin-top: 12px }
+#options #key-box label { margin-top: 0 }
+#intro .steps { padding-right: 12px }
+@media (max-width: 740px) {
+  .modes { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .modes input { top: 9px }
+}
 @media (max-width: 660px) {
   main { width: calc(100% - 36px); padding-top: 18px }
   header { padding: 9px 16px }
   .trail, #shortcut, .modes .lucide { display: none }
   .modes { gap: 6px }
   .modes label { padding: 9px }
-  .modes input { position: static; margin: 1px 0 4px }
+  .modes input { top: 8px }
   .modes small { font-size: 12px }
+}
+@media (max-width: 540px) {
+  .section { flex-wrap: wrap }
+  .section .actions { gap: 0 }
+  .section .actions button { padding-inline: 5px }
+}
+@media (max-width: 480px) {
+  header { gap: 3px }
+  .identity { font-size: 16px }
+  #sharing { margin-right: 0 }
+  .editor .row, .section { flex-wrap: wrap }
+  .modes { grid-template-columns: 1fr }
+  dialog { padding: 16px }
+  #options .buttons { bottom: -16px }
 }
 @media (forced-colors: active) {
   .modes label:has(:checked) { border: 2px solid Highlight }

@@ -6,6 +6,7 @@ import pytest
 
 from freefall.commands import Command, parse_line
 from freefall.elements import parse_table
+from freefall.safety.gate import SafetyGate
 from freefall.tasks.routines import MAX_STEPS, Recording, Routine
 
 FIELD = dict(n=1, role="AXTextField", placeholder="Search", x=4, y=10, w=80, h=16)
@@ -46,6 +47,44 @@ def test_record_only_the_request_and_portable_references():
     commands = [step.resolve(live, restored.request) for step in restored.steps]
     assert [cmd.raw for cmd in commands] == ['type #8 "Jev"', "press #7"]
     assert all(cmd.args["table"] == "table2" for cmd in commands)
+
+
+def test_native_roles_round_trip_without_fast_path_or_cross_role_rebinding():
+    field = dict(FIELD, role="field")
+    button = dict(BUTTON, role="button")
+    rec = Recording("search for Jev", "FixtureApp")
+    rec.acknowledge(command('type #1 "Jev"', field))
+    rec.acknowledge(command("press #2", button))
+    plan = Routine.read(rec.candidate("done").payload())
+    assert [step.role for step in plan.steps] == ["field", "button"]
+    live = table(dict(field, n=5), dict(button, n=6))
+    assert [step.resolve(live, plan.request).raw for step in plan.steps] == ['type #5 "Jev"', "press #6"]
+    assert live.elements[5]["role"] == "field"
+    assert not SafetyGate.fast_field(live.elements[5])
+    assert all(step.resolve(table(FIELD, BUTTON), plan.request) is None for step in plan.steps)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(placeholder="Search password"),
+        dict(help="Account PIN"),
+        dict(label="Credit card"),
+        dict(dialog="Reset"),
+        dict(role="document"),
+        dict(role="securefield"),
+        dict(role="combobox"),
+    ],
+)
+def test_native_search_disallows_passwords_unsafe_aliases_and_non_edit_controls(change):
+    field = dict(FIELD, role="field")
+    unsafe = {**field, **change}
+    rec = Recording("search for Jev", "FixtureApp")
+    rec.acknowledge(command('type #1 "Jev"', field))
+    plan = rec.candidate("done")
+    assert plan.steps[0].resolve(table(unsafe), plan.request) is None
+    rec.acknowledge(command('type #1 "Jev"', unsafe))
+    assert rec.candidate("done") is None
 
 
 @pytest.mark.parametrize("status", ["asked", "stopped", "error", "timeout", "unverified", "max_turns"])

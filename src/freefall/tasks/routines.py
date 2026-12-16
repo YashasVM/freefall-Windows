@@ -27,6 +27,13 @@ def _public_line(value: Any, limit: int) -> bool:
 def _search_field(el: dict) -> bool:
     # Unknown focus, a dialog, or a credential-like alias rules out recording
     # the whole task, including its request. Check again against the live field.
+    if el.get("role") == "field":
+        # Reuse the same name, alias and dialog checks for a native edit box.
+        # Keep its real role for matching and dispatch. Rust fields still go
+        # through the normal risk check and never acquire a fast-path grant.
+        if el.get("secure"):
+            return False
+        el = {**el, "role": "AXTextField"}
     return SafetyGate.fast_field(el) and (el["role"] == "AXSearchField" or "search" in element_name(el).casefold())
 
 

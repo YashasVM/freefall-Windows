@@ -1,4 +1,4 @@
-use crate::{credentials, settings::Settings};
+use crate::{credentials, library::Routine, settings::Settings};
 use freefall_client_core::transport::{Incoming, Transport};
 use serde::Serialize;
 use std::{
@@ -93,12 +93,20 @@ impl Drop for Brain {
 struct Init<'a> {
     provider: &'a str,
     key: Option<&'a str>,
+    app_notes: bool,
+    memory: bool,
+    recent: bool,
+    routine: Option<&'a Routine>,
 }
 
 impl Brain {
-    pub fn start(settings: &Settings, cancelled: Arc<AtomicBool>) -> Result<(Self, Pipe), String> {
+    pub fn start(
+        settings: &Settings,
+        routine: Option<&Routine>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(Self, Pipe), String> {
         settings.validate()?;
-        let key = if settings.provider.hosted() {
+        let key = if settings.provider.uses_api_key() {
             Some(credentials::read(settings.provider)?.ok_or("Save an API key for this provider in Settings.")?)
         } else {
             None
@@ -108,13 +116,17 @@ impl Brain {
             serde_json::to_vec(&Init {
                 provider: &provider,
                 key: key.as_ref().map(|s| s.as_str()),
+                app_notes: settings.privacy.notes,
+                memory: settings.privacy.memory,
+                recent: settings.privacy.recent,
+                routine,
             })
             .map_err(|_| START_ERROR)?,
         );
         drop(key);
         let (brain, mut pipe) = Self::spawn(cancelled)?;
         pipe.send(1, init)?;
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(if provider.starts_with("chatgpt:") { 75 } else { 20 });
         while Instant::now() < deadline {
             if pipe.cancelled.load(Ordering::Acquire) {
                 return Err("Startup cancelled.".into());
@@ -122,6 +134,10 @@ impl Brain {
             match pipe.recv(Duration::from_millis(40)) {
                 Ok(None) => continue,
                 Ok(Some(Incoming::Text(s))) if s == format!("freefall-ready/1 {provider}") => return Ok((brain, pipe)),
+                Ok(Some(Incoming::Text(s))) => {
+                    let response: serde_json::Value = serde_json::from_str(&s).map_err(|_| START_ERROR)?;
+                    return Err(response["error"].as_str().unwrap_or(START_ERROR).to_owned());
+                }
                 _ => return Err(START_ERROR.into()),
             }
         }
@@ -129,6 +145,10 @@ impl Brain {
     }
 
     pub fn spawn(cancelled: Arc<AtomicBool>) -> Result<(Self, Pipe), String> {
+        Self::spawn_child(cancelled, |_| {})
+    }
+
+    fn spawn_child(cancelled: Arc<AtomicBool>, configure: impl FnOnce(&mut Command)) -> Result<(Self, Pipe), String> {
         if cancelled.load(Ordering::Acquire) {
             return Err("Cancelled.".into());
         }
@@ -157,6 +177,7 @@ impl Brain {
                 command.env(var, value);
             }
         }
+        configure(&mut command);
         let child = command.spawn().map_err(|_| START_ERROR)?;
         // SAFETY: both handles are live, owned by this scope.
         let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
@@ -268,6 +289,136 @@ impl Transport for Pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    #[ignore = "set FREEFALL_DESKTOP_PYTHON to an installed debug interpreter"]
+    fn private_library_survives_restart_and_deletes_only_requested_data() {
+        let profile = tempfile::tempdir().unwrap();
+        let call = |request: Value| -> Result<Value, String> {
+            let (_brain, mut pipe) = Brain::spawn_child(Arc::default(), |command| {
+                for key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+                    command.env(key, profile.path());
+                }
+            })?;
+            crate::library::request(&mut pipe, request)
+        };
+        let record = json!({"text":"Find a report", "status":"Completed", "demo":false, "routine":false});
+        call(json!({"action":"record","record":record})).unwrap();
+        assert!(call(json!({"action":"record","record":{"text":"remember my password"}})).is_err());
+        let history = call(json!({"action":"history"})).unwrap();
+        assert_eq!(history.as_array().unwrap().len(), 1);
+        assert_eq!(history[0]["text"], record["text"]);
+        assert!(profile.path().join("Freefall/brain/desktop.sqlite3").is_file());
+        let prefs = "Prefer concise replies";
+        call(json!({"action":"saveMemory","text":prefs})).unwrap();
+        assert!(call(json!({"action":"saveMemory","text":"api key"})).is_err());
+        let note = json!({"action":"addNote","app":"Example.exe","line":"Use outline view"});
+        call(note.clone()).unwrap();
+        assert!(call(note).is_err());
+        assert_eq!(
+            call(json!({"action":"notes"})).unwrap()["Example.exe"][0],
+            "Use outline view"
+        );
+        let plan = json!({"target":"Example","request":"Find a report","steps":[{"action":"press","role":"button","label":"Search"}]});
+        let save = json!({"action":"saveRoutine","name":"Weekly","candidate":plan});
+        call(save.clone()).unwrap();
+        assert!(call(save).is_err());
+        assert_eq!(
+            call(json!({"action":"findRoutine", "text":"run weekly."})).unwrap()["name"],
+            "Weekly"
+        );
+        assert!(
+            call(json!({"action":"findRoutine", "text":"run weekly report"}))
+                .unwrap()
+                .is_null()
+        );
+        assert_eq!(
+            call(json!({"action":"getRoutine","name":"Weekly"})).unwrap()["plan"],
+            plan
+        );
+        let edit = json!({"action":"editRoutine","name":"Weekly","new_name":"Daily","goal":"Find a memo"});
+        let edited = call(edit).unwrap();
+        assert_eq!(edited[0]["plan"]["steps"], json!([{"action":"plan"}]));
+        assert!(call(json!({"action":"getRoutine","name":"Weekly"})).is_err());
+        assert_eq!(
+            call(json!({"action":"deleteRoutine","name":"Daily"})).unwrap(),
+            json!([])
+        );
+        assert_eq!(
+            call(json!({"action":"removeNotes","app":"Example"})).unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            call(json!({"action":"deleteHistory","id":history[0]["id"]})).unwrap(),
+            json!([])
+        );
+        assert_eq!(call(json!({"action":"memory"})).unwrap(), prefs);
+        assert_eq!(call(json!({"action":"saveMemory","text":""})).unwrap(), "");
+        assert_eq!(call(json!({"action":"memory"})).unwrap(), "");
+    }
+
+    #[test]
+    #[ignore = "set FREEFALL_DESKTOP_PYTHON to an installed debug interpreter"]
+    fn routine_replay_uses_the_named_control_on_a_private_fixture() {
+        use freefall_client_core::{
+            fakes,
+            privacy::{AxNode, CaptureScope, TargetBinding},
+            protocol::{BrainEvent, Mode},
+            session::{Client, ClientConfig},
+        };
+        let routine = Routine {
+            name: "Weekly".into(),
+            plan: json!({"target":"Example","request":"Find a report","steps":[{"action":"press","role":"button","label":"Search"}]}),
+        };
+        let (_brain, transport) = Brain::start(&Settings::default(), Some(&routine), Arc::default()).unwrap();
+        let binding = TargetBinding {
+            pid: 42,
+            start_time: 1234,
+        };
+        let (backends, fake) = fakes::backends(Some(binding));
+        fake.tree.borrow_mut().push(AxNode {
+            role: "button".into(),
+            title: Some("Search".into()),
+            enabled: true,
+            owner: Some(binding),
+            rect: [600, 300, 80, 30],
+            ..Default::default()
+        });
+        let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
+        cfg.mode = Mode::DryRun;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding,
+            name: "Example".into(),
+        };
+        let mut client = Client::new(cfg, transport, backends).require_local_prompt();
+        client.start(Duration::from_secs(5)).unwrap();
+        assert!(client.capture_once().unwrap());
+        client.send_text("Run Weekly").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "Routine timed out");
+            match client.pump(Duration::from_millis(100)).unwrap() {
+                Some(BrainEvent::TaskUpdated(t)) => {
+                    assert_eq!(t.origin.as_deref(), Some("user"));
+                    assert_ne!(t.state, "stopped");
+                    if t.state == "done" {
+                        break;
+                    }
+                }
+                Some(BrainEvent::Error(e)) => panic!("Fixture failed: {}", e.message),
+                _ => {}
+            }
+        }
+        assert!(
+            client.said.is_empty(),
+            "The demo planner ran instead of the named routine"
+        );
+        assert_eq!(client.results.len(), 1);
+        assert!(client.results[0].ok);
+        assert!(fake.acted.borrow().is_empty() && fake.posted.borrow().is_empty());
+    }
 
     #[test]
     fn malformed_packets_are_rejected() {
@@ -303,7 +454,7 @@ mod tests {
             protocol::{BrainEvent, Mode},
             session::{Client, ClientConfig},
         };
-        let (brain, transport) = Brain::start(&Settings::default(), Arc::default()).unwrap();
+        let (brain, transport) = Brain::start(&Settings::default(), None, Arc::default()).unwrap();
         let (backends, fake) = fakes::backends(None);
         let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
         cfg.mode = Mode::DryRun;
