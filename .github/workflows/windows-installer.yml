@@ -52,9 +52,12 @@ jobs:
         if: always()
         with:
           name: windows-installer-evidence
-          path: installer-evidence/
+          path: |
+            installer-evidence/
+            clients/windows/packaging/out/verification-logs/
           if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
         with:
           name: windows-desktop-msi-unsigned
           path: clients/windows/packaging/out/Freefall-Windows-0.2.0-x64.msi

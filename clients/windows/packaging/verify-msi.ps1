@@ -84,10 +84,20 @@ if ($ExpectDesktop) {
 [Runtime.InteropServices.Marshal]::ReleaseComObject($wi) | Out-Null
 
 $extractRoot = Join-Path ([IO.Path]::GetTempPath()) ("freefall-msi-verify-" + [Guid]::NewGuid().ToString('N'))
+$logDirectory = Join-Path (Split-Path -Parent $ResolvedMsi) 'verification-logs'
+New-Item -ItemType Directory -Force -Path $logDirectory | Out-Null
+$extractLog = Join-Path $logDirectory 'administrative-extract.log'
 New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
 try {
-  $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', "`"$ResolvedMsi`"", '/qn', "TARGETDIR=`"$extractRoot`"") -Wait -PassThru
-  if ($proc.ExitCode -ne 0) { throw "msiexec /a failed (exit $($proc.ExitCode))" }
+  $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', "`"$ResolvedMsi`"", '/qn', '/L*v', "`"$extractLog`"", "TARGETDIR=`"$extractRoot`"") -WindowStyle Hidden -PassThru
+  if (-not $proc.WaitForExit(300000)) { throw 'MSI extraction exceeded five minutes; inspect verification-logs' }
+  if ($proc.ExitCode -ne 0) {
+    if (Test-Path -LiteralPath $extractLog) {
+      Select-String -LiteralPath $extractLog -Pattern 'Return value 3|Error [0-9]+|requires' -Context 5, 2 |
+        ForEach-Object { Write-Host ($_ | Out-String) }
+    }
+    throw "msiexec /a failed (exit $($proc.ExitCode)); see $extractLog"
+  }
 
   $cliExe = Get-ChildItem -LiteralPath $extractRoot -Recurse -Filter 'freefall-windows.exe' -File | Select-Object -First 1
   if (-not $cliExe) { throw 'extracted MSI missing bin\freefall-windows.exe' }
@@ -154,6 +164,11 @@ try {
 
   Write-Host "MSI verification PASSED: $ResolvedMsi (ProductVersion=$($props['ProductVersion']), Desktop=$([bool]$ExpectDesktop), MetadataOnly=$([bool]$MetadataOnly))"
 } finally {
+  $expectedRoot = Join-Path ([IO.Path]::GetTempPath()) (Split-Path -Leaf $extractRoot)
+  if ([IO.Path]::GetFullPath($extractRoot) -ne [IO.Path]::GetFullPath($expectedRoot) -or
+      (Split-Path -Leaf $extractRoot) -notmatch '^freefall-msi-verify-[a-f0-9]{32}$') {
+    throw 'Refusing cleanup outside the generated verification directory'
+  }
   if (Test-Path -LiteralPath $extractRoot) {
     Remove-Item -LiteralPath $extractRoot -Recurse -Force -ErrorAction SilentlyContinue
   }
