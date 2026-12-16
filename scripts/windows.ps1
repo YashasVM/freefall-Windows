@@ -85,6 +85,7 @@ try {
         $env:FREEFALL_DESKTOP_PYTHON = $Python
         Invoke-Checked npm.cmd @('run', 'build')
         Invoke-Checked npm.cmd @('test')
+        Invoke-Checked $Python @('-B', '-m', 'pytest', '-p', 'no:cacheprovider', 'tests/test_bridge.py')
         Invoke-Checked cargo @('clippy', '--all-targets', '--locked', '--', '-D', 'warnings')
         Invoke-Checked cargo @('test', '--locked', '--', '--include-ignored', '--test-threads=1')
       } finally {
