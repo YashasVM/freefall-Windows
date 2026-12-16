@@ -2,6 +2,9 @@
 > [Windows port plan](WINDOWS_PORT_PLAN.md). The native backend exists; full desktop
 > parity is in development. The upstream README below describes capabilities that
 > are not all available on Windows yet.
+>
+> [Benchmark tools and baseline](benchmarks/README.md) include offline pipeline
+> measurements and a format for comparing real desktop task trials.
 
 <h1 align="center">
   <picture>

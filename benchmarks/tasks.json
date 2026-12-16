@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "protocol": {
+    "fixture": "Offline disposable 800x600 logical pixel window at 100% scale. Use only synthetic controls and in-memory state. No external apps, persistent changes, network or system shortcuts.",
+    "repeats": 20,
+    "order": "Run one excluded warm-up per system and task. For repeats 1 through 20 rotate system order each round. Reset fixture, focus and pointer to center before each trial. Never discard failed attempts.",
+    "timing": "Start a monotonic clock at prompt delivery to a ready system. Record first fixture input and stop at verified outcome, terminal failure or deadline. At deadline record timeout=true, success=false and total_ms=timeout_ms.",
+    "conditions": "Use a shared condition_id only for matched fixture version, prompts, model and settings, hardware class, display geometry, input mode, network conditions and timing protocol. Record OS separately."
+  },
+  "tasks": [
+    {
+      "task_id": "fixed_button",
+      "prompt": "Click Ready.",
+      "setup": "Ready is centered at (620,420) and Cancel at (180,420).",
+      "expected": "Exactly one Ready activation and no Cancel activation.",
+      "timeout_ms": 15000
+    },
+    {
+      "task_id": "type_exact",
+      "prompt": "Enter Freefall 42! in the Message field and press Enter.",
+      "setup": "Empty unfocused Message field.",
+      "expected": "Submitted string equals Freefall 42! including case, space and punctuation.",
+      "timeout_ms": 20000
+    },
+    {
+      "task_id": "scroll_target",
+      "prompt": "Scroll down and select Row 37.",
+      "setup": "Scrollable list of 50 numbered rows showing rows 1 through 10.",
+      "expected": "Scroll offset increased and only Row 37 was activated.",
+      "timeout_ms": 25000
+    },
+    {
+      "task_id": "multistep_form",
+      "prompt": "Enter Maple as the name, choose Blue, check Preview and click Apply.",
+      "setup": "Empty name, Red selected, Preview unchecked. Apply records a local snapshot.",
+      "expected": "First snapshot has name Maple, color Blue and Preview enabled.",
+      "timeout_ms": 45000
+    },
+    {
+      "task_id": "moving_target",
+      "prompt": "Click Catch.",
+      "setup": "Catch starts at (180,300). On first pointer approach within 80 pixels or first pointer down there, move it once to (620,300) before hit testing.",
+      "expected": "Catch activated at the new location.",
+      "timeout_ms": 20000
+    },
+    {
+      "task_id": "interrupted_input",
+      "prompt": "Enter Lantern in Note. If paused, click Resume, finish the text and press Enter.",
+      "setup": "After three characters, retain the prefix, discard remaining input including pasted suffix and show a blocking Resume button. Resume restores focus at the end.",
+      "expected": "Resume activated and Note submitted exactly as Lantern.",
+      "timeout_ms": 30000
+    }
+  ]
+}
