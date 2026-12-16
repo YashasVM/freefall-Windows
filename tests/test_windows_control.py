@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from contextlib import asynccontextmanager
 
 import pytest
 
@@ -68,33 +67,43 @@ def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only end to end")
 def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
-    import freefall.mcp as mcp
+    from private_files import assert_private
+    from test_server import ack, frame, send, until
+    from websockets.asyncio.client import connect
+
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
 
     async def run():
         ready = asyncio.get_running_loop().create_future()
 
-        @asynccontextmanager
-        async def capture_port(*args, **kwargs):
-            async with server.listen(*args, **kwargs) as listener:
-                ready.set_result(listener.sockets[0].getsockname()[1])
-                yield listener
-
-        control = tmp_path / "control.json"
-        monkeypatch.setattr(server, "listen", capture_port)
-        monkeypatch.setattr(server, "socket_path", lambda port: control)
-        monkeypatch.setattr(mcp, "socket_path", lambda port: control)
-        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
+        cfg = Config(provider="fake:demo", decider="local", stt="fake:search")
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, cfg, ready=ready.set_result))
         try:
-            await asyncio.wait_for(ready, 5)
-            for _ in range(100):
-                if control.exists():
-                    break
-                await asyncio.sleep(0.01)
+            port = await asyncio.wait_for(ready, 5)
+            monkeypatch.setenv("FREEFALL_PORT", str(port))
+            control = server.socket_path(port)
+            assert_private(control.parent)
+            assert_private(control)
+            endpoint = json.loads(control.read_text(encoding="utf-8"))
+            assert await ask(endpoint["port"], {"op": "tasks", "token": endpoint["token"]}) == {"offline": True}
             bridge = Bridge()
             # No app connected: the brain answers offline and the bridge uses
             # its local dry-run session.
             assert isinstance(await bridge.call("tasks"), list)
             await bridge.close()
+            async with connect(f"ws://127.0.0.1:{port}/v1/session", proxy=None) as ws:
+                await send(ws, "session.create", mode="dry-run", modes=["dry-run"])
+                await until(ws, "session.created", provider="fake:demo", decider="local")
+                await ws.send(frame())
+                await send(ws, "input.text.append", text="run the demo")
+                for verb in ("say", "move", "click", "type", "done"):
+                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                    assert cmd["mode"] == "dry-run" and cmd["line"].split()[0] == verb
+                    await ack(ws, cmd)
+                await until(ws, "task.updated", state="done")
+                tasks = await bridge.call("tasks")
+                assert tasks[0]["title"] == "run the demo" and bridge.local is None
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

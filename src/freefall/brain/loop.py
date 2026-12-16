@@ -427,7 +427,7 @@ class Brain:
                     else "Work inside the app you are given, or click inside one of its windows."
                 )
                 self.feedback.append(
-                    f"{cmd.as_written} refused: in Background mode keys reach only the app in front, so system "
+                    f"{cmd.as_written} refused: in Background mode keys reach only the target app, so system "
                     f"shortcuts (app search, the app switcher) do nothing. {how} The rest of that turn was skipped."
                 )
                 self.print(f"  REFUSED {cmd.raw}: background mode")
@@ -1085,6 +1085,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            background=self.cfg.background,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )

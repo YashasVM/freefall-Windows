@@ -14,6 +14,7 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from ..platforms import resolve_platform
 from ..safety.gate import MODIFIER_KEYS, SafetyGate
 from ..tasks.routines import Recording
 
@@ -311,11 +312,14 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
-def recoverable(error, mode):
+def recoverable(error, mode, platform=None):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    reason = error.split(":")[0].strip()
+    if reason == "no_target_app" and platform == "windows":
+        return "No target app is available. Ask the user to select and share the intended Windows app again."
+    return RECOVERY_HINTS.get(reason)
 
 
 def client_to_session(at, frame):
@@ -440,7 +444,9 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (
+                hint := recoverable(error, s.mode, resolve_platform(s.platform))
+            ) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1

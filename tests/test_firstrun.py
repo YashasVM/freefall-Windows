@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -137,7 +138,8 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
     notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
-    assert notes == ["model openrouter:x/y uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"]
+    source = "the Windows app" if sys.platform == "win32" else "Freefall.app (Keychain)"
+    assert notes == [f"model openrouter:x/y uses OPENROUTER_API_KEY, from {source}"]
     assert not any("sk-or" in n for n in notes)
     monkeypatch.delenv("FREEFALL_APP_KEYS")
     assert serve_notes(Config(provider="openrouter:x/y", decider="local"))[0].endswith("from this environment")
@@ -146,10 +148,14 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
 def test_serve_without_key_says_who_should_supply_it(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "")  # started by the app, nothing saved
-    assert "not saved in Freefall.app" in serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
+    app = "Windows app's settings" if sys.platform == "win32" else "not saved in Freefall.app"
+    assert app in serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
     monkeypatch.delenv("FREEFALL_APP_KEYS")  # started by hand
     note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
-    assert "export OPENROUTER_API_KEY=" in note and "reach only the brain the app starts" in note
+    if sys.platform == "win32":
+        assert "$env:OPENROUTER_API_KEY" in note and "Freefall.app" not in note
+    else:
+        assert "export OPENROUTER_API_KEY=" in note and "reach only the brain the app starts" in note
 
 
 class _Run:
@@ -215,8 +221,8 @@ def test_serve_parser_accepts_provider_flags():
 
 
 def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
-    async def fake_serve(*args, **kwargs):
-        return None
+    async def fake_serve(host, port, cfg, *, ready):
+        ready(port)
 
     monkeypatch.setattr("freefall.server.serve", fake_serve)
     for value in ("off", "none"):
@@ -343,7 +349,8 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
 
     monkeypatch.setattr(server, "serve", busy)
     assert main(["serve", "--port", "8799", "--provider", "fake:demo"]) == 2
-    assert "port 8799 is already in use" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "port 8799 is already in use" in captured.err and "brain listening" not in captured.out
 
 
 def test_cli_refuses_live_with_scripted_model(capsys):

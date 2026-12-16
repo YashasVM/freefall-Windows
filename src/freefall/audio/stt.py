@@ -237,7 +237,7 @@ def loopback_url(url: str) -> str:
     except ValueError:
         ok = False
     if not ok:
-        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this Mac only), got host {u.host!r}")
+        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this computer only), got host {u.host!r}")
     if u.userinfo:
         raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     return str(u).rstrip("/")
@@ -277,7 +277,7 @@ class LocalWhisper(OpenAITranscription):
         except httpx.TransportError as exc:
             raise RuntimeError(
                 f"no local speech-to-text server answers at {self.base_url} ({type(exc).__name__}). "
-                "Start it as in the README section Voice that stays on your Mac, or run: freefall doctor"
+                "Start a local Whisper server or run freefall doctor --stt whisper-local."
             ) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.is_redirect or 300 <= resp.status_code < 400:

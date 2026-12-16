@@ -108,25 +108,16 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 # ---------------------------------------------------------------------- doctor
 def _perm_checks_windows() -> list[tuple[str, str, str]]:
     """Windows has no TCC-style permission prompts; report what applies."""
-    rows = []
-    try:
-        import ctypes
-
-        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        elevated = False
-    rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
-    rows.append(
-        (
-            "Input injection",
-            "ok" if elevated else "limited",
-            "--live" + ("" if elevated else " (elevated targets need running as administrator)"),
-        )
-    )
+    rows = [
+        ("Screen capture", "not checked", "requires an unlocked interactive Windows desktop"),
+        ("Input injection", "limited", "elevated apps and secure desktops are unsupported"),
+    ]
     try:
         import sounddevice  # noqa: F401
 
-        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
+        rows.append(
+            ("Microphone", "not checked", "--voice installed. Check Settings > Privacy & security > Microphone.")
+        )
     except Exception:
         rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
     return rows
@@ -420,7 +411,7 @@ def doctor_fixes(
             f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'"
         )
     vendor, _ = split_spec(cfg.provider)
-    usable = bool(key_vendors) or bool(local_up)
+    usable = bool(key_vendors) or bool(local_up) or vendor == "fake"
     if not usable and sys.platform == "win32":
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
@@ -517,12 +508,17 @@ LOCAL_STT_START = (
 
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
+    from .audio import local_speech
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if local_speech.is_local(cfg.stt):
+        problem = local_speech.problem(cfg.stt)
+        state = "unavailable" if problem else "ready"
+        return f"{cfg.stt}, on-device speech ({state}), audio stays on this computer{lang}", problem
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
@@ -532,22 +528,22 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         if missing:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                "the audio on this computer with a local Whisper server (--stt whisper-local)."
             )
         return line, fix
     base = cfg.base_url_unchecked(LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
+    line = f"{cfg.stt}, audio stays on this computer: {status}{lang}"
     if status.startswith("answers"):
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            "The local speech-to-text URL must point to this computer's loopback address. Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
-        f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
+        f"Voice is set to stay on this computer, but no local Whisper server answers at {base}. "
+        f"Start one with {LOCAL_STT_START}"
     )
 
 
@@ -577,7 +573,7 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     }[state]
     line = f"Codex CLI at {codex}, {words}" + ("; selected" if selected else "; use it with --provider chatgpt:")
     fix = None
-    if selected and state in ("signed-out", "unknown"):
+    if selected and state != "chatgpt":
         fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {chatgpt.SIGN_IN_HINT}"
     return line, fix
 
@@ -663,7 +659,7 @@ def cmd_doctor(args) -> int:
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
+    print("Agent CLIs signed in on this computer (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
@@ -1225,7 +1221,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--stt",
         help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
-        "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
+        "whisper-local to keep audio on this computer",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     mode = r.add_mutually_exclusive_group()
@@ -1260,7 +1256,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.set_defaults(func=cmd_models)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
-    rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
+    rp.add_argument("run", nargs="?", default=Config().runs_dir, help="run file or directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
@@ -1450,7 +1446,10 @@ def serve_notes(cfg: Config) -> list[str]:
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
-        if from_app is not None:
+        if sys.platform == "win32":
+            where = "in the Windows app's settings" if from_app is not None else f"in PowerShell ($env:{env})"
+            notes.append(f"model {cfg.provider} needs {env}. Set it {where} or pick another model")
+        elif from_app is not None:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
                 "until you paste it in Settings > Models or pick another model"
@@ -1464,7 +1463,8 @@ def serve_notes(cfg: Config) -> list[str]:
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+        app = "from the Windows app" if sys.platform == "win32" else "from Freefall.app (Keychain)"
+        where = app if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
@@ -1472,7 +1472,7 @@ def serve_notes(cfg: Config) -> list[str]:
         try:
             notes.append(
                 f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
-                "audio stays on this Mac"
+                "audio stays on this computer"
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
@@ -1548,12 +1548,15 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
-        flush=True,
-    )
+
+    def listening(port):
+        print(
+            f"brain listening on ws://{args.host}:{port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+            flush=True,
+        )
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, ready=listening))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
@@ -1634,7 +1637,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except ConfigError as exc:
+    except (ConfigError, PermissionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

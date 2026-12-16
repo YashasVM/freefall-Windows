@@ -35,6 +35,10 @@ _WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser addres
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
+_WINDOWS_BACKGROUND = """- Stay inside the shared app. Prefer the listed accessibility elements, then visible controls and menus.
+- Use one unmodified key at a time or type text directly into a field. Windows background input cannot use modifiers, system shortcuts or the app switcher.
+- A queued window message does not prove that the app acted. Check the next screenshot before reporting success.
+- Never use destructive cmd or PowerShell commands."""
 _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
@@ -136,6 +140,11 @@ BACKGROUND_HINT = (
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
     'Mission Control) do nothing: open or switch apps with open "Name", and click inside a window before '
     "typing or pressing keys there."
+)
+
+WINDOWS_BACKGROUND_HINT = (
+    "Mode: background. Only the shared Windows app can receive input. Use its visible controls. "
+    "If a task needs a different app, ask the user to share it."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
@@ -249,6 +258,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    background: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -257,6 +267,8 @@ def system_prompt(
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
 
+    background: limit the Windows prompt to inputs supported by the
+    background client, which cannot post modifier shortcuts.
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
     elements: add the element commands (only when this turn has a table).
@@ -275,6 +287,13 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if background and platform == "windows" and not guide:
+        prompt = prompt.replace(_WINDOWS_SHORTCUTS, _WINDOWS_BACKGROUND)
+        prompt = prompt.replace(
+            "press KEY[+KEY]           (e.g. press ctrl+l, press return, press ctrl+shift+t)\n"
+            "hold KEY | release KEY    (modifiers only, release what you hold)",
+            "press KEY                 (one key, e.g. press tab, press return)",
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

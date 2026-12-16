@@ -2,8 +2,8 @@
 
 POSIX uses a unix socket in ~/.freefall (0700). Windows has no asyncio unix
 server, so there the control channel is a loopback TCP port; its port and a
-random per-run token go to ~/.freefall/control-<port>.json, protected by the
-user profile's ACLs, and every request must carry that token.
+random per-run token go to control-<port>.json in the private user data
+folder. Every request must carry that token.
 """
 
 import asyncio
@@ -20,15 +20,18 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..storage import check_private_file, default_data_dir, private_directory
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
 
 def socket_path(port):
-    directory = Path.home() / ".freefall"
+    directory = default_data_dir()
     if sys.platform == "win32":
-        directory.mkdir(parents=True, exist_ok=True)
-        return directory / f"control-{port}.json"
+        private_directory(directory, dedicated=True)
+        endpoint = directory / f"control-{port}.json"
+        check_private_file(endpoint)
+        return endpoint
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
     if info.st_uid == os.getuid() and info.st_mode & 0o077 and not info.st_mode & 0o022:
@@ -177,13 +180,16 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, *, ready=None):
     hub = Hub(cfg)
-    path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()) as listener:
+        bound_port = listener.sockets[0].getsockname()[1]
+        path = socket_path(bound_port)
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            if ready is not None:
+                ready(bound_port)
             await asyncio.Future()

@@ -29,6 +29,8 @@ from typing import Callable, Iterable
 
 import httpx
 
+from ..storage import default_data_dir, private_directory
+
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
@@ -44,6 +46,17 @@ NO_RUNTIME = (
     "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
     "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
 )
+
+
+if sys.platform == "win32":
+    UNSUPPORTED = (
+        "On-device speech needs Python 3.12 or 3.13. Use the Windows installer with speech support "
+        "or create a virtual environment with a supported version."
+    )
+    NO_RUNTIME = (
+        "On-device speech is not part of this brain (the local-stt extra). Use the Windows installer "
+        "with speech support. For a source install, run python -m pip install '.[local-stt]' in the project folder."
+    )
 
 
 class LocalSpeechError(RuntimeError):
@@ -173,7 +186,7 @@ def models_root() -> Path:
         return Path(root).expanduser()
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/Freefall/models"
-    return Path.home() / ".freefall/models"
+    return default_data_dir() / "models"
 
 
 def model_dir(spec: str) -> Path:
@@ -233,7 +246,7 @@ def install(
     model = MODELS[spec]
     folder = model_dir(spec)
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        private_directory(folder)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
@@ -313,6 +326,11 @@ def language(supported: tuple[str, ...]) -> str:
             wanted += list(NSLocale.preferredLanguages())
         except ImportError:
             pass
+    if sys.platform == "win32":
+        import ctypes
+        import locale
+
+        wanted.append(locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage(), ""))
     wanted.append(os.environ.get("LANG", ""))
     for tag in wanted:
         code = tag.replace("_", "-").split("-")[0].lower()

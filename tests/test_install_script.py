@@ -31,7 +31,30 @@ def sha256(path: Path) -> str:
 
 
 def write_sums(release: Path, entries: dict[str, str]) -> None:
-    (release / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in entries.items()), encoding="utf-8")
+    (release / "SHA256SUMS").write_text(
+        "".join(f"{h}  {n}\n" for n, h in entries.items()), encoding="utf-8", newline="\n"
+    )
+
+
+def run_shell(env: dict[str, str]) -> subprocess.CompletedProcess:
+    shell = shutil.which("sh")
+    if sys.platform == "win32":
+        # Git for Windows ships sh and the Unix utilities even when the
+        # user's PATH exposes only git.exe. Keep curl on local file URLs.
+        git = shutil.which("git")
+        if git:
+            root = Path(git).resolve().parent.parent
+            if (root / "bin/sh.exe").is_file():
+                shell = str(root / "bin/sh.exe")
+                env["PATH"] = os.pathsep.join([str(root / "usr/bin"), str(root / "mingw64/bin"), env["PATH"]])
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    if not shell:
+        pytest.skip("installer integration needs a POSIX shell (Git for Windows includes sh)")
+    # Execute the checked-in script with LF even in a Windows CRLF checkout.
+    result = subprocess.run(
+        [shell, "-s"], input=SCRIPT.read_bytes().replace(b"\r\n", b"\n"), env=env, capture_output=True, timeout=120
+    )
+    return subprocess.CompletedProcess(result.args, result.returncode, result.stdout.decode(), result.stderr.decode())
 
 
 def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.CompletedProcess:
@@ -46,7 +69,7 @@ def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.C
         "FREEFALL_NO_OPEN": "1",
         **extra,
     }
-    return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+    return run_shell(env)
 
 
 def leftovers(tmp_path: Path) -> list[Path]:
@@ -235,5 +258,5 @@ def test_unrendered_template_refuses_to_guess_a_repo(tmp_path):
     if "{{REPO_SLUG}}" not in SCRIPT.read_text(encoding="utf-8"):
         pytest.skip("rendered copy")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "FREEFALL_OS": "Linux"}
-    r = subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+    r = run_shell(env)
     assert r.returncode != 0 and "unrendered template" in r.stderr

@@ -162,9 +162,17 @@ def whisper(monkeypatch):
 
 
 def say_wav(text: str, out: Path, voice: str | None = None, rate: int = 16000) -> Path:
-    """A spoken request synthesized with macOS `say` (never the microphone)."""
+    """Use macOS synthesis when available, otherwise the saved speech fixture.
+
+    FakeWhisper supplies the transcript. This checks speech detection, PCM
+    transport, language selection and dry-run commands, not recognition accuracy.
+    """
     if not shutil.which("say") or not shutil.which("afconvert"):
-        pytest.skip("needs macOS say and afconvert")
+        from freefall.audio.sources import read_wav, resample
+
+        pcm, source_rate = read_wav(Path(__file__).parent / "fixtures/voice/en_open_type.wav")
+        write_wav(out, resample(pcm, source_rate, rate), rate)
+        return out
     aiff = out.with_suffix(".aiff")
     subprocess.run(["say", *(["-v", voice] if voice else []), "-o", str(aiff), text], check=True)
     subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{rate}", "-c", "1", str(aiff), str(out)], check=True)
@@ -235,7 +243,7 @@ def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
     with pytest.raises(LocalURLError, match="must listen on 127.0.0.1"):
         make_stt(cfg.stt, cfg)
     line, fix = voice_check(cfg)
-    assert line.endswith("language auto") and "REFUSED" in line and "not on this Mac" in fix
+    assert line.endswith("language auto") and "REFUSED" in line and "loopback address" in fix
 
 
 def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, monkeypatch):
@@ -354,7 +362,7 @@ def test_gemini_transcription_names_the_language_in_its_prompt():
 def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     cfg = Config(stt="whisper-local", stt_language="es")
     line, fix = voice_check(cfg)
-    assert "audio stays on this Mac" in line and f"answers at {whisper.url}" in line and "Spanish" in line
+    assert "audio stays on this computer" in line and f"answers at {whisper.url}" in line and "Spanish" in line
     assert fix is None
     assert [r["path"] for r in whisper.requests] == ["/v1/models"]  # a GET, no audio sent
 
@@ -379,7 +387,7 @@ def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     assert main(["doctor", "--stt", "whisper-local", "--stt-language", "es"]) == 0
     out = capsys.readouterr().out
-    assert "Voice (speech-to-text): whisper-local, audio stays on this Mac: answers at" in out
+    assert "Voice (speech-to-text): whisper-local, audio stays on this computer: answers at" in out
 
 
 # ------------------------------------------------- multilingual local checks
@@ -510,7 +518,7 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
         seen = []
         async with serve(hub.websocket, "127.0.0.1", 0, origins=[None]) as server:
             port = server.sockets[0].getsockname()[1]
-            async with connect(f"ws://127.0.0.1:{port}/v1/session") as ws:
+            async with connect(f"ws://127.0.0.1:{port}/v1/session", proxy=None) as ws:
                 await send(ws, "session.create", mode="dry-run", modes=["dry-run"])
                 await ws.send(frame())
                 step = int(rate * 0.04) * 2
@@ -555,7 +563,7 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
 
     async def run():
         s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match="voice stays on this computer"):
             await s.live_start()
         assert s.live is None
         return WS.sent
@@ -583,7 +591,7 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
         assert task and s.job is not None
         await s.job  # no frame here, so it stops with a plain error; it never reaches a model
         assert s.live is None
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match="voice stays on this computer"):
             await s.receive(json.dumps({"type": "live.start", "data": {}}))
         assert s.live is None
         return WS.sent

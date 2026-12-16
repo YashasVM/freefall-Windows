@@ -27,6 +27,7 @@ import signal
 import subprocess
 import threading
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Callable
 
@@ -115,14 +116,42 @@ def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = N
     if cli.id == "codex":
         return chatgpt.find_codex(None, env=env, home=home)
     seen: set[str] = set()
-    for folder in [*chatgpt._candidate_dirs(home or Path.home()), *chatgpt._path_dirs(env)]:
+    for folder in chain(chatgpt._candidate_dirs(home or Path.home()), chatgpt._path_dirs(env)):
         if folder in seen or not chatgpt._safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = chatgpt.trusted_executable(os.path.join(folder, cli.binary))
+        found = chatgpt.trusted_executable(os.path.join(folder, cli.binary + (".exe" if os.name == "nt" else "")))
         if found:
             return found
     return None
+
+
+def _status_job(process: subprocess.Popen):
+    """On Windows a CLI launcher can leave a descendant holding stdout."""
+    import pywintypes
+    import win32api
+    import win32con
+    import win32job
+
+    job = None
+    try:
+        job = win32job.CreateJobObject(None, "")
+        info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
+        handle = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, process.pid)
+        try:
+            win32job.AssignProcessToJobObject(job, handle)
+        finally:
+            handle.Close()
+    except pywintypes.error:
+        if job is not None:
+            job.Close()
+        # A fast command can exit between Popen and AssignProcessToJobObject.
+        if process.poll() is None:
+            process.kill()
+        return None
+    return job
 
 
 def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = TIMEOUT) -> tuple[int, str] | None:
@@ -136,22 +165,33 @@ def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = 
             stderr=subprocess.STDOUT,
             env=env,
             cwd=cwd,
-            start_new_session=True,
+            start_new_session=os.name != "nt",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except OSError:
         return None
+    job = _status_job(p) if os.name == "nt" else None
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
+        if job is not None:
+            job.Close()
+            job = None
+        elif os.name == "nt":
             p.kill()
+        else:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                p.kill()
         try:
             p.communicate(timeout=1)
         except subprocess.TimeoutExpired:
             pass
         return None
+    finally:
+        if job is not None:
+            job.Close()
     return p.returncode, out[:LIMIT].decode("utf-8", "replace")
 
 

@@ -1,8 +1,7 @@
-"""The CI gate's own checks (scripts/ci/gate.py) and the Windows skip list (tests/conftest.py)."""
+"""The CI gate's own checks (scripts/ci/gate.py)."""
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -146,23 +145,6 @@ def test_the_real_cask_can_be_filled():
         pytest.skip("no cask in this tree (the public export has none)")
     out = load_script("fill_cask").fill(cask.read_text(), "1.2.3", "cd" * 32)
     assert 'version "1.2.3"' in out and "0" * 64 not in out
-
-
-def test_windows_skip_list_names_only_tests_that_exist():
-    """A stale entry would silently skip nothing; a typo would never skip. Both fail here."""
-    conftest = ROOT / "tests" / "conftest.py"
-    spec = importlib.util.spec_from_file_location("tests_conftest", conftest)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    missing = []
-    for node_id, reason in mod.WINDOWS_KNOWN_FAILURES.items():
-        assert reason.strip(), node_id
-        rel, name = node_id.split("::")
-        tree = ast.parse((ROOT / rel).read_text())
-        names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        if name not in names:
-            missing.append(node_id)
-    assert missing == []
 
 
 @pytest.mark.parametrize("key", ["  a:  # the only job\n", "  a :\n"])

@@ -43,10 +43,12 @@ import re
 import subprocess
 from collections import deque
 from glob import glob
+from itertools import chain
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Sequence
+from typing import Any, AsyncIterator, Callable, Iterator, Sequence
 
 from .. import __version__
+from ..storage import default_data_dir, private_directory
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
@@ -54,8 +56,8 @@ MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
 TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
-    'Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type "hello", '
+    "Hand Freefall the next command lines to run on the user's computer. Each string is one command in the "
+    'Freefall grammar from your instructions (for example: press enter, click 412 230, type "hello", '
     'done "summary"). Freefall checks every line with its safety gate before anything happens.'
 )
 TOOL_SPEC: dict[str, Any] = {
@@ -119,7 +121,7 @@ _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 _V1_APPROVALS = {"execCommandApproval", "applyPatchApproval"}
 _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
 
-SIGN_IN_HINT = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
+SIGN_IN_HINT = "Run `codex login` in a terminal and choose Sign in with ChatGPT."
 INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
@@ -136,6 +138,21 @@ _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if os.name == "nt":
+        # npm's codex.cmd / .ps1 shims require a shell. Locate the native
+        # payload directly in the global npm tree for Windows x64.
+        npm = home / "AppData/Roaming/npm/node_modules/@openai"
+        package = "codex-win32-x64/vendor/x86_64-pc-windows-msvc"
+        return [
+            str(home / ".local/bin"),
+            str(home / ".cargo/bin"),
+            str(home / "AppData/Local/Programs/Codex"),
+            *(
+                str(base / package / sub)
+                for base in (npm / "codex/node_modules/@openai", npm)
+                for sub in ("bin", "codex")
+            ),
+        ]
     dirs = [
         str(home / ".local/bin"),
         "/opt/homebrew/bin",
@@ -150,7 +167,13 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
+    """An absent native ACL reader must never fall back to mode bits."""
+    if os.name == "nt":
+        try:
+            from .. import _windows_security  # noqa: F401
+        except (ImportError, OSError):
+            return "Freefall cannot verify Windows file ownership. Repair the pywin32 installation or choose another provider."
+        return None
     if not hasattr(os, "getuid"):
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
@@ -163,6 +186,10 @@ def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
     if ownership_issue():
         return False
+    if os.name == "nt":
+        from .._windows_security import trusted_path
+
+        return trusted_path(path)
     try:
         st = path.stat()
     except OSError:
@@ -179,6 +206,12 @@ def trusted_executable(path: str | Path) -> str | None:
     p = Path(path)
     if not p.is_absolute():
         return None
+    if os.name == "nt":
+        if p.suffix.lower() != ".exe" or ownership_issue():
+            return None
+        from .._windows_security import trusted_path
+
+        return str(p) if trusted_path(p, executable=True) and p.is_file() else None
     try:
         real = p.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -190,18 +223,20 @@ def trusted_executable(path: str | Path) -> str | None:
     return None
 
 
-def _path_dirs(env: dict[str, str]) -> list[str]:
+def _path_dirs(env: dict[str, str]) -> Iterator[str]:
     """PATH folders that may be searched: absolute only, never empty, relative or the current folder."""
     try:
-        cwd = os.path.realpath(os.getcwd())
+        cwd = os.path.normcase(os.path.realpath(os.getcwd()))
     except OSError:
-        cwd = None
-    out = []
+        return
     for entry in env.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry) or os.path.realpath(entry) == cwd:
+        if not entry or not Path(entry).is_absolute():
             continue
-        out.append(entry)
-    return out
+        if os.name == "nt" and (len(Path(entry).drive) != 2 or not _safe_owner(Path(entry))):
+            continue
+        if os.path.normcase(os.path.realpath(entry)) == cwd:
+            continue
+        yield entry
 
 
 def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
@@ -221,11 +256,11 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
-        if folder in seen or not _safe_owner(Path(folder)):
+    for folder in chain(_candidate_dirs(home or Path.home()), _path_dirs(env)):
+        if folder in seen:
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = trusted_executable(os.path.join(folder, "codex.exe" if os.name == "nt" else "codex"))
         if found:
             return found
     return None
@@ -256,21 +291,31 @@ _ENV_KEEP = {
 }
 
 
+if os.name == "nt":
+    _ENV_KEEP.update({"USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "SYSTEMROOT", "WINDIR"})
+
+
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
     """A trimmed environment for Codex. PATH holds only trusted folders: where
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
-    folders = [
-        os.path.dirname(codex),
-        os.path.dirname(os.path.realpath(codex)),
-        *_candidate_dirs(home or Path.home()),
-        *_SYSTEM_PATH,
-    ]
+    out = {k: v for k, v in env.items() if k in _ENV_KEEP or (os.name != "nt" and k.startswith("LC_"))}
+    if os.name == "nt":
+        import win32api
+
+        # A native executable needs neither npm nor a command interpreter.
+        folders = [os.path.dirname(codex), win32api.GetSystemDirectory()]
+    else:
+        folders = [
+            os.path.dirname(codex),
+            os.path.dirname(os.path.realpath(codex)),
+            *_candidate_dirs(home or Path.home()),
+            *_SYSTEM_PATH,
+        ]
     path: list[str] = []
     for f in folders:
-        if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
+        if f not in path and _safe_owner(Path(f)) and os.path.isdir(f):
             path.append(f)
     out["PATH"] = os.pathsep.join(path)
     return out
@@ -280,16 +325,20 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
     """Run a Codex CLI command: trimmed environment, home folder as the working
     folder (no project config from wherever the brain was started)."""
     try:
+        if os.name == "nt" and trusted_executable(argv[0]) is None:
+            return None
         return subprocess.run(
             argv,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=child_env(argv[0]),
             cwd=str(Path.home()),
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         return None
 
 
@@ -448,8 +497,11 @@ class ProcessTransport(Transport):
 
     async def start(self) -> None:
         try:
+            if os.name == "nt" and trusted_executable(self.argv[0]) is None:
+                raise ProviderError(INSTALL_HINT)
             self.proc = await asyncio.create_subprocess_exec(
                 *self.argv,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 cwd=self.cwd,
                 env=self.env,
                 stdin=asyncio.subprocess.PIPE,
@@ -731,10 +783,15 @@ class ChatGPTProvider:
     async def _client(self) -> CodexClient:
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
-            Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                private_directory(Path(self.workdir))
+            except OSError as exc:
+                raise ProviderError(f"Cannot secure the Codex working directory: {exc}") from exc
         client = await shared_client(argv, self.workdir, self._factory)
         if not client.account:
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+        if not isinstance(client.account, dict) or client.account.get("type") != "chatgpt":
+            raise ProviderError(f"The ChatGPT plan requires a ChatGPT sign-in. {SIGN_IN_HINT}")
         return client
 
     async def warm(self) -> None:
@@ -882,7 +939,7 @@ class ChatGPTProvider:
 
 
 def create(model: str, config: Any) -> ChatGPTProvider:
-    data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+    data_dir = Path(getattr(config, "data_dir", "") or default_data_dir()).expanduser()
     return ChatGPTProvider(
         model,
         codex_bin=find_codex(config),

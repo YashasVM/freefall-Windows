@@ -17,6 +17,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from .storage import check_private_file, private_directory
+
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
@@ -127,6 +129,7 @@ class AppNotes:
     def _read(self) -> dict[str, list[str]]:
         """The stored notes; raises AppNotesError when the file is unreadable."""
         try:
+            check_private_file(self.path)
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
@@ -184,8 +187,10 @@ class AppNotes:
         Windows. Writes go through a unique temp file and an atomic replace,
         so a reader never sees half a file."""
         # Private like the rest of the data folder (tasks, control endpoint).
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        private_directory(self.path.parent)
+        lock = self.path.with_name(self.path.name + ".lock")
+        check_private_file(lock)
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)

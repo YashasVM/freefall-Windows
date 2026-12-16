@@ -6,6 +6,7 @@ import json
 import sys
 
 import pytest
+from private_files import assert_private
 
 from freefall.app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, app_key
 from freefall.brain.prompt import build_context
@@ -119,11 +120,10 @@ def test_a_broken_file_means_no_notes_and_is_never_overwritten(store):
     assert store.path.read_text(encoding="utf-8") == "{not json"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 def test_the_notes_file_is_owner_only(store):
     store.add("Mail", MAIL_NOTE)
-    assert store.path.stat().st_mode & 0o777 == 0o600
-    assert store.path.parent.stat().st_mode & 0o777 == 0o700
+    assert_private(store.path)
+    assert_private(store.path.parent)
 
 
 # ----------------------------------------------------------------- prompt

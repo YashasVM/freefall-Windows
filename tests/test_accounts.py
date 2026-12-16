@@ -1,10 +1,11 @@
 """Agent CLIs signed in on this computer, with fake CLIs in a throwaway home.
 
 No real codex, claude or agy runs: PATH is empty and the fakes sit in the home's
-~/.local/bin, which is searched first. Each fake is a tiny shell script."""
+~/.local/bin, which is searched first. Each fake is a small Python program."""
 
 from __future__ import annotations
 
+import os
 import stat
 import sys
 import time
@@ -15,8 +16,6 @@ import pytest
 from freefall import accounts
 from freefall.cli import agent_accounts_check
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shell-script fakes and POSIX ownership checks")
-
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
@@ -26,8 +25,13 @@ def home(tmp_path: Path) -> Path:
 
 def fake(home: Path, name: str, script: str) -> None:
     p = home / ".local/bin" / name
-    p.write_text("#!/bin/sh\n" + script + "\n")
-    p.chmod(0o755)
+    p.write_text(f"#!{sys.executable}\nimport os, sys, time, subprocess\n" + script + "\n", encoding="utf-8")
+    if sys.platform == "win32":
+        from windows_cli_stub import make_launcher
+
+        make_launcher(p)
+    else:
+        p.chmod(0o755)
 
 
 def by_id(cli_id: str) -> accounts.AgentCLI:
@@ -39,12 +43,20 @@ def only(*ids: str) -> tuple[accounts.AgentCLI, ...]:
 
 
 def detect(home: Path, clis=accounts.CLIS, timeout: float = 3, **env: str) -> dict[str, str]:
-    return accounts.detect(clis, env={"HOME": str(home), "PATH": "", **env}, home=home, timeout=timeout)
+    clean = {"HOME": str(home), "PATH": "", **env}
+    if sys.platform == "win32":
+        clean["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    return accounts.detect(clis, env=clean, home=home, timeout=timeout)
 
 
 def test_signed_in_signed_out_and_missing(home):
-    fake(home, "codex", '[ "$1 $2" = "login status" ] && echo "Logged in using ChatGPT" && exit 0; exit 9')
-    fake(home, "claude", '[ "$1 $2" = "auth status" ] || exit 9; echo \'{"loggedIn": false}\'')
+    fake(home, "codex", 'assert sys.argv[1:] == ["login", "status"]\nprint("Logged in using ChatGPT")')
+    fake(
+        home,
+        "claude",
+        """assert sys.argv[1:] == ["auth", "status"]
+print('{"loggedIn": false}')""",
+    )
     # Only fakes under this home may be found: skip agy (a real one may be installed).
     found = detect(home, only("codex", "claude"))
     assert found == {"codex": accounts.SIGNED_IN, "claude": accounts.SIGNED_OUT}
@@ -58,13 +70,15 @@ def test_missing_cli(home, monkeypatch):
 
 def test_every_status_command(home, monkeypatch):
     monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
-    fake(home, "codex", 'echo "Logged in using an API key - sk-***"')
+    fake(home, "codex", 'print("Logged in using an API key - sk-***")')
     fake(
         home,
         "claude",
-        '[ "$1 $2" = "auth status" ] || exit 9; echo \'note\'; echo \'{"loggedIn": true, "subscriptionType": "max"}\'',
+        """assert sys.argv[1:] == ["auth", "status"]
+print('note')
+print('{"loggedIn": true, "subscriptionType": "max"}')""",
     )
-    fake(home, "agy", '[ "$1 $2" = "login --status" ] && exit 0; exit 1')
+    fake(home, "agy", 'assert sys.argv[1:] == ["login", "--status"]')
     found = detect(home)
     assert found == {"codex": accounts.API_KEY_ONLY, "claude": accounts.SIGNED_IN, "antigravity": accounts.SIGNED_IN}
     lines = accounts.summary(found)
@@ -74,9 +88,9 @@ def test_every_status_command(home, monkeypatch):
 
 def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch):
     monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
-    fake(home, "codex", "exec sleep 30")
-    fake(home, "claude", "sleep 30 &\nwait")  # leaves a child holding the pipe
-    fake(home, "agy", "exit 0")
+    fake(home, "codex", "time.sleep(30)")
+    fake(home, "claude", 'subprocess.run([sys.executable, "-c", "import time; time.sleep(30)"])')
+    fake(home, "agy", "sys.exit(0)")
     start = time.monotonic()
     found = detect(home, timeout=1)
     took = time.monotonic() - start
@@ -85,7 +99,12 @@ def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch
 
 
 def test_the_child_gets_no_keys(home):
-    fake(home, "claude", '[ -z "$ANTHROPIC_API_KEY$OPENAI_API_KEY" ] || exit 3; echo \'{"loggedIn": true}\'')
+    fake(
+        home,
+        "claude",
+        """assert not {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} & set(os.environ)
+print('{"loggedIn": true}')""",
+    )
     found = detect(home, only("claude"), ANTHROPIC_API_KEY="sk-test", OPENAI_API_KEY="sk-test")
     assert found == {"claude": accounts.SIGNED_IN}
 
@@ -93,9 +112,15 @@ def test_the_child_gets_no_keys(home):
 def test_an_untrusted_cli_is_never_run(home, monkeypatch):
     monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     marker = home / "ran"
-    fake(home, "agy", f"touch {marker}; exit 0")
+    fake(home, "agy", f"open({str(marker)!r}, 'w').close()")
     folder = home / ".local/bin"
-    folder.chmod(folder.stat().st_mode | stat.S_IWOTH)  # world-writable: anyone could swap it
+    if sys.platform == "win32":
+        import ntsecuritycon as rights
+        from private_files import grant_everyone
+
+        grant_everyone(folder, rights.FILE_DELETE_CHILD)
+    else:
+        folder.chmod(folder.stat().st_mode | stat.S_IWOTH)  # world-writable: anyone could swap it
     try:
         assert detect(home, only("antigravity")) == {"antigravity": accounts.MISSING}
     finally:

@@ -5,47 +5,15 @@ mid-start leaves no process; other planners start nothing. Stub Codex only."""
 
 import asyncio
 import json
-import stat
-import sys
 import time
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
-
-import pytest
-from test_chatgpt_provider import STUB, _ignore_real_codex_install, jpeg_frame, send  # noqa: F401  (autouse fixture)
+from ws_test_server import socket_dir, ws_connection
+from test_chatgpt_provider import _ignore_real_codex_install, codex_launcher, jpeg_frame, send  # noqa: F401  (fixtures)
 
 from freefall.config import Config
 from freefall.providers import chatgpt
 from freefall.server import Hub
 from freefall.server import session as session_mod
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
-
-
-@pytest.fixture
-def codex(tmp_path):
-    """The stub as a `codex` executable, as in test_chatgpt_provider.py: its
-    settings travel in a file, since Codex gets a trimmed environment."""
-    exe = tmp_path / "bin" / "codex"
-    exe.parent.mkdir()
-    settings = tmp_path / "stub-settings.json"
-    log = tmp_path / "codex.jsonl"
-    settings.write_text(json.dumps({"CODEX_STUB_LOG": str(log), "CODEX_STUB_MODE": "lines"}), encoding="utf-8")
-    exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
-        f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
-        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
-        encoding="utf-8",
-    )
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-
-    def entries():
-        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
-
-    return SimpleNamespace(exe=str(exe), entries=entries, home=tmp_path)
 
 
 def stub_settings(codex, **env):
@@ -60,11 +28,8 @@ def app_servers(codex):
 
 
 async def session(hub, work):
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        async with (
-            unix_serve(hub.websocket, tmp + "/ws"),
-            unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
-        ):
+    with socket_dir() as tmp:
+        async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(ws, "session.create", mode="dry-run", modes=["dry-run"], target_app="FixtureApp")
             async with asyncio.timeout(5):
                 while json.loads(await ws.recv())["type"] != "session.created":

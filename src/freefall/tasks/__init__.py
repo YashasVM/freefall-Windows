@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..storage import check_private_file, private_directory
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -43,7 +45,10 @@ class TaskStore:
     def __init__(self, path: str | Path = ":memory:", session: str = ""):
         if str(path) != ":memory:":
             # Private like the brain's control socket, which shares this folder.
-            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = Path(path).expanduser()
+            private_directory(path.parent)
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                check_private_file(path.with_name(path.name + suffix))
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
         self.session = session

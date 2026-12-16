@@ -19,6 +19,7 @@ def doctor(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_local_servers", AsyncMock(return_value=[]))
     monkeypatch.setattr(cli, "_port_open", lambda *args: True)
     monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     for check in ("pointer_check", "voice_check", "chatgpt_plan_check"):
         monkeypatch.setattr(cli, check, lambda cfg: ("ok", None))
 

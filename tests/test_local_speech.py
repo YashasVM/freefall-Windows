@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -132,7 +133,8 @@ def test_without_the_extra_install_says_so_and_installs_nothing(files, no_extra,
     monkeypatch.setattr(local_speech, "install", lambda *a: pytest.fail("downloaded a model that cannot run"))
     assert main(["speech-model", "install", SPEC]) == 1
     out = capsys.readouterr().out
-    assert out.startswith("error On-device speech is not part of this brain") and "make app" in out
+    assert out.startswith("error On-device speech is not part of this brain")
+    assert ("Windows installer" if sys.platform == "win32" else "make app") in out
 
 
 def test_nothing_installs_python_packages_at_runtime():
@@ -196,6 +198,20 @@ def test_local_speech_needs_no_key():
 
     cfg = Config(provider="fake:demo", decider="local", stt="parakeet:v3")
     assert serve_notes(cfg) == [] and cfg.stt == "parakeet:v3"
+
+
+def test_doctor_reports_model_readiness_without_contacting_a_provider(files, monkeypatch):
+    from freefall.cli import voice_check
+
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    cfg = Config(stt=SPEC, stt_language="es")
+    line, fix = voice_check(cfg)
+    assert "on-device speech (unavailable)" in line and "Spanish" in line
+    assert f"speech-model install {SPEC}" in fix and "sent to" not in line
+    local_speech.install(SPEC, http=web(files))
+    line, fix = voice_check(cfg)
+    assert fix is None and "on-device speech (ready)" in line and "sent to" not in line
 
 
 def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():

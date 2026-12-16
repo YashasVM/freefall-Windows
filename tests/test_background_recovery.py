@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
+from freefall.brain.prompt import BACKGROUND_HINT, WINDOWS_BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
@@ -50,6 +50,31 @@ def planner(monkeypatch, turns, seen):
 
 async def refuse(ws, c, error):
     await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error=error)])
+
+
+def test_windows_background_planner_avoids_unsupported_shortcuts_and_app_switches(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["press tab"], ['done "stopped"']], seen)
+
+    async def run():
+        async with client("background", platform="windows", target_app="Fixture") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="check this menu")
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, command, "no_target_app")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert len(seen) == 2
+    for system, context in seen:
+        assert WINDOWS_BACKGROUND_HINT in context
+        assert "one unmodified key" in system and "queued window message" in system
+        for unsupported in ("Spotlight", 'open "', "ctrl+", "alt+tab", "hold KEY", "Press win"):
+            assert unsupported not in system + context
+    assert "select and share" in seen[1][1]
+    assert "ctrl+l" in system_prompt(platform="windows", app_client=True)
 
 
 def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkeypatch):

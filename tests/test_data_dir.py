@@ -1,42 +1,70 @@
-"""~/.freefall holds the brain's control socket, so it must stay private (0700)."""
+"""The control endpoint and task store must be private on each platform."""
+
+import os
 
 import pytest
+from private_files import assert_private, grant_everyone
 
+from freefall.config import Config
 from freefall.server import socket_path
+from freefall.storage import default_data_dir
 from freefall.tasks import TaskStore
-
-
-def mode(path):
-    return path.stat().st_mode & 0o777
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
     return tmp_path
 
 
 def test_task_store_creates_a_private_data_dir(home):
-    TaskStore(home / ".freefall" / "tasks.sqlite").close()
-    assert mode(home / ".freefall") == 0o700
+    path = default_data_dir() / "tasks.sqlite"
+    TaskStore(path).close()
+    assert_private(path.parent)
+    if os.name == "nt":
+        assert_private(path)
 
 
 def test_cli_then_brain_works_on_a_fresh_home(home):
-    TaskStore(home / ".freefall" / "tasks.sqlite").close()
-    assert socket_path(8765) == home / ".freefall" / "control-8765.sock"
+    folder = home / "Local/Freefall/brain" if os.name == "nt" else home / ".freefall"
+    assert Config().data_dir == str(folder)
+    TaskStore(folder / "tasks.sqlite").close()
+    suffix = "json" if os.name == "nt" else "sock"
+    assert socket_path(8765) == folder / f"control-8765.{suffix}"
 
 
 def test_brain_tightens_a_dir_others_could_only_read(home):
-    (home / ".freefall").mkdir(mode=0o755)
-    (home / ".freefall").chmod(0o755)
-    socket_path(8765)
-    assert mode(home / ".freefall") == 0o700
+    folder = home / ".freefall"
+    folder.mkdir()
+    if os.name == "nt":
+        import ntsecuritycon as rights
+
+        grant_everyone(folder, rights.FILE_GENERIC_READ)
+    else:
+        folder.chmod(0o755)
+    assert socket_path(8765).parent == folder
+    assert_private(folder)
 
 
 @pytest.mark.parametrize("unsafe", [0o775, 0o777, 0o757])
 def test_brain_still_refuses_a_dir_others_could_write(home, unsafe):
-    (home / ".freefall").mkdir()
-    (home / ".freefall").chmod(unsafe)
+    folder = home / ".freefall"
+    folder.mkdir()
+    if os.name == "nt":
+        import ntsecuritycon as rights
+
+        grant_everyone(
+            folder, {0o775: rights.FILE_ADD_FILE, 0o777: rights.FILE_DELETE_CHILD, 0o757: rights.WRITE_DAC}[unsafe]
+        )
+    else:
+        folder.chmod(unsafe)
     with pytest.raises(PermissionError):
         socket_path(8765)
-    assert mode(home / ".freefall") == unsafe
+    if os.name != "nt":
+        assert folder.stat().st_mode & 0o777 == unsafe
+    else:
+        with pytest.raises(PermissionError):
+            TaskStore(folder / "tasks.sqlite")
+        assert not (folder / "tasks.sqlite").exists()

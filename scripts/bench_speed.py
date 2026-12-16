@@ -348,7 +348,13 @@ def make_codex_stub(folder: Path) -> tuple[Path, Path]:
         f"runpy.run_path({str(ROOT / 'tests' / 'codex_stub.py')!r}, run_name='__main__')\n",
         encoding="utf-8",
     )
-    exe.chmod(0o755)
+    if sys.platform == "win32":
+        import runpy
+
+        launcher = runpy.run_path(str(ROOT / "tests" / "windows_cli_stub.py"))
+        exe = launcher["make_launcher"](exe)
+    else:
+        exe.chmod(0o755)
     return exe, settings
 
 
