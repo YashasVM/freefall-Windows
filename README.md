@@ -1,3 +1,8 @@
+> **freefall-Windows:** Windows port of upstream Freefall. Start with the
+> [Windows port plan](WINDOWS_PORT_PLAN.md). The native backend exists; full desktop
+> parity is in development. The upstream README below describes capabilities that
+> are not all available on Windows yet.
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
