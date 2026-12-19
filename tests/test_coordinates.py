@@ -10,12 +10,12 @@ import asyncio
 
 import pytest
 
-from freefall.brain import Brain, BrainConfig, system_prompt
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.commands import (
+from powerdive.brain import Brain, BrainConfig, system_prompt
+from powerdive.capture.ring import FrameRing
+from powerdive.clock import SessionClock
+from powerdive.act.executor import Executor
+from powerdive.act.backend import DryRunBackend
+from powerdive.commands import (
     NORM1000,
     PIXELS,
     Command,
@@ -25,13 +25,13 @@ from freefall.commands import (
     parse_all,
     parse_line,
 )
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.providers import get_provider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import Frame
+from powerdive.config import Config
+from powerdive.decide.fake import FakeDecider
+from powerdive.providers import get_provider
+from powerdive.providers.fake import FakeProvider
+from powerdive.safety.gate import SafetyGate
+from powerdive.safety.killswitch import KillSwitch
+from powerdive.types import Frame
 
 
 def one(text, w, h, space=NORM1000):
@@ -204,7 +204,7 @@ def test_prompt_names_the_grid_only_for_grid_models():
 
 def test_prompt_uses_menus_by_keyboard_and_its_keys_parse(monkeypatch):
     from types import SimpleNamespace
-    from freefall import platforms
+    from powerdive import platforms
 
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="darwin"))
     for space in (PIXELS, NORM1000):

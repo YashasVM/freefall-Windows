@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from freefall import accounts
-from freefall.cli import agent_accounts_check
+from powerdive import accounts
+from powerdive.cli import agent_accounts_check
 
 
 @pytest.fixture

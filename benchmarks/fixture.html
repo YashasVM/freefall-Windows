@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Freefall desktop benchmark fixture</title>
+  <title>Powerdive desktop benchmark fixture</title>
   <style>
     :root { font: 16px system-ui, sans-serif; color: #172033; background: #edf1f6; }
     body { margin: 24px; }
@@ -58,7 +58,7 @@
     'use strict';
     const tasks = {
       fixed_button: {prompt: 'Click Ready.', timeout: 15000},
-      type_exact: {prompt: 'Enter Freefall 42! in the Message field and press Enter.', timeout: 20000},
+      type_exact: {prompt: 'Enter Powerdive 42! in the Message field and press Enter.', timeout: 20000},
       scroll_target: {prompt: 'Scroll down and select Row 37.', timeout: 25000},
       multistep_form: {prompt: 'Enter Maple as the name, choose Blue, check Preview and click Apply.', timeout: 45000},
       moving_target: {prompt: 'Click Catch.', timeout: 20000},
@@ -206,7 +206,7 @@
           }
           form.onsubmit = (event) => {
             event.preventDefault();
-            if (activated('Submit')) finish(field.value === (id === 'type_exact' ? 'Freefall 42!' : 'Lantern') &&
+            if (activated('Submit')) finish(field.value === (id === 'type_exact' ? 'Powerdive 42!' : 'Lantern') &&
               (id !== 'interrupted_input' || resumed), 'submitted text');
           };
         }

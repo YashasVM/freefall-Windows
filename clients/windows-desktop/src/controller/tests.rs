@@ -192,7 +192,7 @@ fn confirmation_rejects_mismatch_expiration_and_wrong_run() {
 }
 
 #[test]
-#[ignore = "set FREEFALL_DESKTOP_PYTHON to an installed debug interpreter"]
+#[ignore = "set POWERDIVE_DESKTOP_PYTHON to an installed debug interpreter"]
 fn managed_demo_stop_restart_and_clear() {
     let host = Controller::default();
     for cancel in [true, false, false] {
@@ -227,4 +227,76 @@ fn managed_demo_stop_restart_and_clear() {
         assert!(host.lock().active.is_none());
         assert!(host.lock().clear().unwrap().review.is_none());
     }
+}
+
+#[test]
+fn desktop_consent_is_bound_to_live_microphone_session() {
+    let mut state = State::default();
+    state.settings.provider = Provider::Chatgpt;
+    state.settings.model = "gpt-6-luna".into();
+    let session = Arc::new(AtomicBool::new(false));
+    assert!(state.utterance(&session, "hello".into()).is_err());
+    state.listening = Some(session.clone());
+    assert!(state.utterance(&Arc::default(), "hello".into()).is_err());
+    assert!(state.prepare("demo", Mode::DryRun, "hello".into()).is_err());
+    let id = state.utterance(&session, "hello".into()).unwrap();
+    session.store(true, Ordering::Release);
+    assert!(state.begin(id, true).is_err());
+    assert!(state.utterance(&session, "hello".into()).is_err());
+}
+
+#[test]
+fn typed_desktop_needs_explicit_review_and_no_microphone() {
+    let mut state = State::default();
+    state.settings.provider = Provider::Chatgpt;
+    state.settings.model = "gpt-6-luna".into();
+    let review = state
+        .prepare("primary-desktop", Mode::Drive, "describe this chart".into())
+        .unwrap();
+    assert!(review.disclosure.contains("entire primary display"));
+    assert!(state.begin(review.id, false).is_err());
+    let review = state
+        .prepare("primary-desktop", Mode::Drive, "describe this chart".into())
+        .unwrap();
+    let (request, _) = state.begin(review.id, true).unwrap();
+    assert!(request.drive_consent.is_some());
+    assert!(state.listening.is_none());
+}
+
+#[test]
+fn guidance_never_grants_drive() {
+    let mut state = State::default();
+    state.settings.provider = Provider::Chatgpt;
+    state.settings.model = "gpt-6-luna".into();
+    let id = Arc::new(AtomicBool::new(false));
+    state.listening = Some(id.clone());
+    let app = desktop::App {
+        name: "Editor".into(),
+        pid: 42,
+        start_time: 7,
+    };
+    let review = state
+        .spoken_task(&id, "Show me where to save".into(), Some(app.clone()))
+        .unwrap();
+    let (r, _) = state.begin(review, false).unwrap();
+    assert!(matches!(r.scope,Scope::Private(a) if a==app));
+    assert_eq!(r.review.mode, Mode::Guide);
+    assert!(r.drive_consent.is_none());
+}
+
+#[test]
+fn desktop_restrictions_are_bound_to_reviewed_picker_ids() {
+    let mut state = State::default();
+    state.settings.provider = Provider::Chatgpt;
+    state.settings.model = "gpt-6-luna".into();
+    let choices = state.choices(vec![picker_app(17), picker_app(18)]).unwrap();
+    let ids: Vec<_> = choices.into_iter().map(|c| c.id).collect();
+    let review = state
+        .restricted_task("primary-desktop", "Move a file".into(), ids.clone())
+        .unwrap();
+    assert!(review.disclosure.contains("PID 17") && review.disclosure.contains("PID 18"));
+    state.choices(vec![picker_app(17)]).unwrap();
+    assert!(state.begin(review.id, true).is_err());
+    assert!(state.restricted_task("primary-desktop", "a".into(), ids).is_err());
+    assert!(state.prepare("desktop:0", Mode::Drive, "a".into()).is_err());
 }

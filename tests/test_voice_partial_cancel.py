@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from freefall.audio import FakeSTT, VoicePipeline
-from freefall.decide.base import Answer
+from powerdive.audio import FakeSTT, VoicePipeline
+from powerdive.decide.base import Answer
 
 RATE = 16_000
 SPEECH = b"\x40\x1f" * 1440
@@ -73,7 +73,7 @@ def test_cancelled_partial_cannot_start_a_request(stage, failure):
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
-def test_each_new_utterance_can_still_start_early():
+def test_each_new_utterance_can_prepare_early():
     async def run():
         early = asyncio.Event()
 
@@ -90,7 +90,7 @@ def test_each_new_utterance_can_still_start_early():
             None,
             partial_every_s=0,
             min_words_for_intent=1,
-            on_intent=lambda _: early.set(),
+            on_prepare=lambda _: early.set(),
         )
         events = await pipe.run(chunks())
         assert [e.kind for e in events if e.kind != "partial"] == ["intent", "final"] * 2

@@ -48,8 +48,13 @@ export function steps(id: string, plan?: Plan) {
   const list = el(id)
   list.hidden = !plan
   list.replaceChildren()
-  if (!plan) return
+  if (!plan || !Array.isArray(plan.steps)) return
   for (const step of plan.steps) {
+    if (!step || (step.action !== 'plan' && (!step.label || !step.role))
+      || (step.action === 'type' && !plan.request?.split(/\s+/)[(step.word ?? 1) - 1])) {
+      list.append(node('li', 'This step is unavailable. Review the routine before running it.'))
+      break
+    }
     const action = step.action === 'type' ? 'Type “' + plan.request.split(/\s+/)[(step.word ?? 1) - 1] + '” in'
       : step.action === 'focus' ? 'Focus' : 'Press'
     list.append(node('li', step.action === 'plan' ? 'Ask the planner to finish the request.'
@@ -243,7 +248,7 @@ export function wireLibrary(ctx: Context) {
       memory: (privacy.memory ? 'Sharing is on.' : 'Sharing is off. Enable it in Settings.') +
         ' These preferences can go to your planner across apps. Avoid secrets.',
       notes: (privacy.notes ? 'Sharing is on.' : 'Sharing is off. Enable it in Settings.') +
-        ' Notes are shared with the Freefall CLI. Match app names exactly. Avoid secrets.'
+        ' Notes are shared with the Powerdive CLI. Match app names exactly. Avoid secrets.'
     }
     for (const tab of pages) tab.setAttribute('aria-pressed', String(tab.dataset.page === page))
     el('library-hint').textContent = hints[page]

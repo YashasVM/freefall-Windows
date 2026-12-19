@@ -4,10 +4,10 @@ import asyncio
 
 import pytest
 
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import Session
-from freefall.types import Frame
+from powerdive.config import Config
+from powerdive.providers.fake import FakeProvider
+from powerdive.server.session import Session
+from powerdive.types import Frame
 from test_brain import _clicks, _live, _screen_moves_after_each_action
 
 
@@ -24,12 +24,12 @@ def test_a_failed_done_check_does_not_reset_repeated_clicks(limit):
 
 
 def test_a_failed_verifier_check_does_not_reset_repeated_actions():
-    """Typing is outside the no-change check: the verifier refuses the done."""
+    """Unchanged typing must reject done before the verifier."""
     brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=6)
     result = asyncio.run(brain.run("open the video"))
     assert result.status == "stuck" and result.turns == 3 and len(provider.calls) == 3
     feedback = provider.calls[2]["messages"][1].content
-    assert "Verifier thinks" in feedback and "exactly the same actions" in feedback
+    assert "No visible screen change after type" in feedback and "exactly the same actions" in feedback
 
 
 def test_shorter_third_attempt_reports_only_the_skipped_prefix():

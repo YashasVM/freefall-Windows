@@ -1,4 +1,4 @@
-"""Offline Freefall component timings. See README.md for scope and units."""
+"""Offline Powerdive component timings. See README.md for scope and units."""
 
 import argparse
 import json
@@ -100,20 +100,20 @@ def main():
         parser.error("runs and batch must be positive, warmup and finite pacing nonnegative")
     root = args.source.resolve()
     sys.path.insert(0, str(root / "src"))
-    from freefall import commands, instant
+    from powerdive import commands, instant
 
     for module in (commands, instant):
-        if not Path(module.__file__).resolve().is_relative_to(root / "src" / "freefall"):
-            parser.error("expected Freefall modules under --source/src/freefall")
+        if not Path(module.__file__).resolve().is_relative_to(root / "src" / "powerdive"):
+            parser.error("expected Powerdive modules under --source/src/powerdive")
     report = {
-        "protocol": "freefall-offline-v1",
+        "protocol": "powerdive-offline-v1",
         "label": args.label,
         "source": root.name,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
         "head": git(root, "rev-parse", "--verify", "HEAD"),
-        "source_tree": git(root, "rev-parse", "--verify", "HEAD:src/freefall"),
+        "source_tree": git(root, "rev-parse", "--verify", "HEAD:src/powerdive"),
         "upstream_main": git(ROOT, "rev-parse", "--verify", "refs/remotes/upstream/main"),
-        "source_status": git(root, "status", "--porcelain", "--", "src/freefall"),
+        "source_status": git(root, "status", "--porcelain", "--", "src/powerdive"),
         "environment": {"os": platform.platform(), "cpu": platform.processor(), "python": sys.version},
         "settings": {"runs": args.runs, "warmup": args.warmup, "batch": args.batch, "pace_ms": args.pace_ms},
         "metrics": measure(lambda: replay(commands, args.pace_ms), args.warmup, args.runs),

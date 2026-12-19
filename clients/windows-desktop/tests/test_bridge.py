@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from freefall import catalog, storage
-from freefall.providers import chatgpt
+from powerdive import catalog, storage
+from powerdive.providers import chatgpt
 
 
 @pytest.fixture
@@ -105,3 +105,67 @@ def test_catalog_only_visits_built_in_addresses_and_filters_vision_tools(bridge,
     with pytest.raises(bridge.UserError):
         bridge.models("https://untrusted.invalid")
     assert urls == ["http://localhost:11434/v1/models", "https://openrouter.ai/api/v1/models"]
+
+
+def test_dynamic_apps_choose_only_unique_targets(bridge):
+    apps = ["Spotify", "Figma", "Slack", "VS Code", "Calculator"]
+    assert bridge.app_match("fig ma", apps, []) == ("installed", 1)
+    assert bridge.app_match("spot a fly", apps, []) == ("installed", 0)
+    assert bridge.app_match("calculater", apps, []) == ("installed", 4)
+    assert bridge.app_match("slap", apps, []) is None
+    assert bridge.app_match("vs cold", apps, []) is None
+    assert bridge.app_match("Figma", apps, ["Figma"]) == ("running", 0)
+    assert bridge.app_match("Figma", apps, ["Figma", "Figma"]) is None
+    assert bridge.app_match("Figma", ["Fig ma", "Figma"], []) is None
+
+
+def test_partial_header_is_clean_eof(bridge, monkeypatch):
+    import io
+
+    for n in range(5):
+        monkeypatch.setattr(bridge, "source", io.BytesIO(bytes(n)), raising=False)
+        assert bridge.read_packet() is None
+
+
+def test_failed_warm_stream_retires_before_reading_pcm_as_json(bridge, monkeypatch):
+    from powerdive.audio import local_speech, windows_worker
+
+    packets = iter(
+        [
+            json.dumps({"voice": "prepare", "model": "whisper:small"}),
+            json.dumps({"voice": "dictate", "model": "whisper:small"}),
+            b"raw pcm",
+            "finish",
+        ]
+    )
+
+    async def fail(request, write, read):
+        write(json.dumps({"error": "decoder"}))
+
+    monkeypatch.setattr(local_speech, "preload", lambda _: None)
+    monkeypatch.setattr(windows_worker, "speech", fail)
+    monkeypatch.setattr(bridge, "read_packet", lambda: next(packets))
+    monkeypatch.setattr(bridge.Pipe, "write", lambda *_: None)
+    asyncio.run(bridge.main())
+    assert next(packets) == b"raw pcm"
+
+
+def test_fragments_initials_and_uncertain_dictation(bridge):
+    apps = ["OBS Studio", "Visual Studio Code", "Spotify", "Google Chrome"]
+    for name in ("OBS", "O B S", "OP something", "ob"):
+        assert bridge.app_match(name, apps, []) == ("installed", 0)
+    assert bridge.app_match("VSC", apps, []) == ("installed", 1)
+    assert bridge.app_match("Spot", apps, []) == ("installed", 2)
+    assert bridge.app_match("Chrome", apps, []) == ("installed", 3)
+    assert bridge.app_match("OP", apps, []) is None
+    assert bridge.app_match("OP something", [*apps, "Opera"], []) == ("installed", 4)
+    suggestions = []
+    assert bridge.app_match("OP something", ["Opera", "OpenOffice"], [], suggestions) is None
+    assert sorted(suggestions) == ["OpenOffice", "Opera"]
+    for unsafe in ("o", "open", "OBS and delete", "OBS --startrecording", "something"):
+        assert bridge.app_match(unsafe, apps, []) is None
+
+
+def test_running_stem_maps_back_to_real_process(bridge):
+    fake = type("Catalog", (), {"shell": None, "entries": lambda self: ([], ["OBS Studio"])})
+    assert bridge.open_installed("OBS", ["obs64"], fake()) == {"focus": "obs64"}

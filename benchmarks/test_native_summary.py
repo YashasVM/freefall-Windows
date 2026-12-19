@@ -5,7 +5,7 @@ from summarize_native import METRICS, compare, summarize
 
 def report(success=True):
     return {
-        "protocol": "freefall-native-components-v1",
+        "protocol": "powerdive-native-components-v1",
         "label": "fixture",
         "source_commit": "test",
         "environment": {},

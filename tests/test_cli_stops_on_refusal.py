@@ -8,14 +8,14 @@ unchanged.
 
 import asyncio
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from powerdive.commands import parse_line
+from powerdive.decide.fake import FakeDecider
 
 from test_brain import make
 
 
 def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
-    from freefall.act.interrupt import UserInputMonitor
+    from powerdive.act.interrupt import UserInputMonitor
 
     script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
@@ -40,7 +40,7 @@ def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
 
 
 def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
-    from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
+    from powerdive.act.interrupt import ESC_KEYCODE, UserInputMonitor
 
     script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
@@ -72,7 +72,7 @@ def test_failed_cli_open_cannot_type_in_the_previous_app():
     assert backend.posted == []
     assert result.status == "stopped" and "open" in result.summary
     assert [t.command for t in result.timings] == ['open "Example"']
-    assert "needs the Freefall app client" in result.timings[0].extra["error"]
+    assert "needs the Powerdive app client" in result.timings[0].extra["error"]
 
 
 def test_declined_step_does_not_run_following_keys_or_retry():

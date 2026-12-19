@@ -61,23 +61,23 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -e '.[dev,voice]'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> $env:GITHUB_ENV
+          "POWERDIVE_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> $env:GITHUB_ENV
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --no-self-update
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Core and Windows tests
-        run: rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-windows
+        run: rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p powerdive-client-core -p powerdive-windows
       - name: Actual desktop fixture tests (isolated hosted runner)
         env:
-          FREEFALL_WINDOWS_E2E: '1'
+          POWERDIVE_WINDOWS_E2E: '1'
         shell: pwsh
         run: |
-          if (-not (Test-Path -LiteralPath $env:FREEFALL_PYTHON)) { throw 'missing brain Python' }
-          $lines = & rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- --list --format terse
+          if (-not (Test-Path -LiteralPath $env:POWERDIVE_PYTHON)) { throw 'missing brain Python' }
+          $lines = & rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p powerdive-windows --test e2e_windows -- --list --format terse
           if ($LASTEXITCODE -ne 0) { throw 'test listing failed' }
           $tests = @($lines | Where-Object { $_ -match ': test$' } | ForEach-Object { $_ -replace ': test$', '' })
           if ($tests.Count -eq 0) { throw 'no native tests discovered' }
           foreach ($test in $tests) {
-            & rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- --exact $test --test-threads=1 --nocapture
+            & rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml -p powerdive-windows --test e2e_windows -- --exact $test --test-threads=1 --nocapture
             if ($LASTEXITCODE -ne 0) { throw "native test failed: $test" }
           }
       - name: Offline benchmark tools
@@ -123,7 +123,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -e '.[dev,voice]'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "FREEFALL_DESKTOP_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> $env:GITHUB_ENV
+          "POWERDIVE_DESKTOP_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> $env:GITHUB_ENV
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --component clippy --component rustfmt --no-self-update
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Desktop UI, Clippy, private-pipe tests and release build

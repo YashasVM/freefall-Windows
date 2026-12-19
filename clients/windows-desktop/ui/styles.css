@@ -32,9 +32,6 @@ h1 { font-size: clamp(24px, 3.8vw, 30px); font-weight: 640; letter-spacing: -.85
 h2 { font-size: 21px; font-weight: 630; letter-spacing: -.4px }
 p, footer, small, #shortcut { color: var(--muted) }
 p { margin-top: 6px }
-#welcome { display: flex; align-items: center; justify-content: space-between; gap: 18px }
-#welcome p { max-width: 510px }
-.trail { width: 155px; flex-shrink: 0; color: var(--edge) }
 button, input, select, textarea { font: inherit; color: inherit }
 button, input, select, .editor { background: var(--panel); border: 1px solid var(--line); border-radius: 10px }
 button { font-weight: 570; cursor: pointer; padding: 9px 16px; justify-content: center; min-height: 38px }
@@ -164,4 +161,112 @@ dialog .buttons, #activity .row, header { flex-wrap: wrap }
 }
 @media (prefers-reduced-motion: reduce) {
   button:active:enabled { transform: none }
+}
+
+
+:root {
+  --bg: #f8f9f9; --accent: #166749; --edge: #359772; --tint: #e3f6ec;
+  --primary: #191921; --solid: #fff; --ring: #16845c;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151519; --panel: #232328; --accent: #b3f5cf; --tint: #1a392e; --primary: #b3f5cf; --solid: #122319 }
+}
+header { background: transparent; border: 0; padding: 12px 18px; gap: 4px }
+.identity { font-size: 16px; letter-spacing: -.4px }
+header button.quiet, header button.icon { color: var(--muted) }
+main { width: min(92%, 580px); padding: 0 0 16px }
+.face { display: inline-flex; align-items: center; justify-content: center; gap: .22em; width: 1.8em; height: 1.8em; background: #b3f5cf; border-radius: 50% }
+.face::before,.face::after { content: ""; width: .21em; height: .58em; border-radius: 2em; background: #16291e }
+/* Keep listening and stop outside the disabled composer. */
+#request { position: relative }
+#live-bar { text-align: center; margin-top: 10px }
+#live-toggle, #stop {
+  position: absolute; top: 8px; width: 40px; height: 40px;
+  padding: 0; border-radius: 50%; border: 1px solid currentColor;
+}
+#live-toggle { left: 8px }
+#stop { right: 8px; font-size: 0; gap: 0 }
+#request:has(#stop:not([hidden])) #submit { visibility: hidden }
+#request:has(#live-bar[hidden]) .editor { padding-left: 18px }
+.wave { display: flex; gap: 3px; align-items: center; height: 22px; color: #b3f5cf }
+.wave i { background: currentColor; width: 3px; height: 8px; border-radius: 3px }
+.wave i:nth-child(even) { height: 15px; animation-delay: -.35s }
+.wave i:nth-child(3) { height: 22px; animation-delay: -.15s }
+@media (prefers-reduced-motion: no-preference) {
+  .listening .wave i { animation-name: level; animation-duration: .6s; animation-iteration-count: infinite; animation-direction: alternate }
+  @keyframes level { to { transform: scaleY(.35) } }
+}
+#live-status, summary, footer { color: var(--muted); font-size: 13px }
+#compose { display: flex; flex-direction: column; gap: 12px; margin-top: 8px }
+#advanced { order: 2 }
+summary { cursor: pointer; width: fit-content; margin-inline: auto; max-width: 100%; overflow-wrap: anywhere }
+.editor { margin: 0; padding: 8px 8px 8px 58px; min-height: 56px; border-radius: 28px; box-shadow: 0 2px 6px #19192106; display: flex; align-items: center; gap: 8px }
+.editor textarea { min-height: 26px; resize: none; padding: 2px 0; margin: 0; flex: 1; min-width: 0 }
+.editor .row { flex-wrap: nowrap; gap: 4px }
+#submit { border-radius: 100%; width: 38px; padding: 0 }
+#live-label, #submit-label, #shortcut { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+#compose:has(#advanced[open] #modes:not([hidden])) .editor textarea { min-height: 76px; resize: vertical }
+#launch-status { text-align: center; margin: 0; white-space: pre-line; overflow-wrap: anywhere; max-height: 28vh; overflow: auto }
+footer { margin-top: 16px; font-size: 12px }
+footer .lucide { width: 14px }
+#activity { margin: 10px 0 }
+#live-consent label { margin-top: 14px }
+#diag-items { display: flex; flex-direction: column; gap: 8px; max-height: 48vh; overflow: auto; margin-top: 8px }
+.diag-item { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 92%, transparent) }
+.diag-error { border-color: #d9534f88 }
+.diag-warn { border-color: #f0ad4e88 }
+.diag-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 4px }
+.diag-body { margin: 0; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; color: var(--muted) }
+
+/* Command palette and model preferences */
+:root {
+  --accent: light-dark(#1653b1,#98c6ff);
+  --edge: light-dark(#528fed,#78b0ff);
+  --tint: light-dark(#e6f1ff,#193551);
+  --ring: var(--edge);
+}
+#request { display: grid; grid-template-columns: 1fr auto; align-items: center }
+#compose { grid-column: 1 / -1; gap: 10px; margin: 0 }
+#live-bar { margin: 0; text-align: left }
+#live-status { font-size: 12px }
+#provider { min-width: 0; max-width: 160px; justify-self: end; border-radius: 99px; padding-inline: 12px; background: var(--tint); color: var(--accent) }
+#provider::after { content: '⌄'; margin-top: -4px }
+#request:has(#live-bar[hidden]) #provider { grid-column: 2 }
+#scope-label { margin: 0; font-size: 13px; font-weight: 550 }
+#advanced { padding: 0 2px 4px }
+#advanced[open] { padding: 12px; background: var(--panel); border-radius: 16px; border: 1px solid var(--line) }
+.editor { border-radius: 22px; padding: 10px 10px 10px 62px; min-height: 62px }
+.editor textarea { font-size: 16px }
+#live-toggle, #stop { top: 11px; min-width: 40px }
+#live-toggle { left: 11px }
+#stop { right: 10px }
+#live-toggle .wave { gap: 2px }
+#live-toggle .wave i { width: 2.5px }
+footer { margin-top: 12px; font-size: 12px; justify-content: flex-start }
+.plan-actions, #usage { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap }
+.plan-actions button { flex: 1; font-size: 13px; padding: 8px 12px; min-height: 38px }
+#presets [aria-pressed=true] { background: var(--tint); border-color: var(--edge); color: var(--accent) }
+#usage:empty { display: none }
+#usage div { flex: 1; font-size: 13px; font-variant-numeric: tabular-nums }
+#usage progress { display: block; width: 100%; height: 8px; margin-top: 4px; accent-color: var(--accent) }
+@media (forced-colors: none) {
+  body { min-height: 100vh; background: radial-gradient(ellipse at 0 0, light-dark(#dfedff,#17283e), transparent 75%), light-dark(#f7f9fc,#11151d) }
+  .editor { box-shadow: 0 5px 18px #0d23420d, 0 1px 3px #0d234212; border-color: light-dark(#d2deec,#3b485d) }
+  .editor:focus-within { border-color: var(--edge); box-shadow: 0 0 0 3px #4586ef20 }
+  .face, #live-toggle { background: linear-gradient(145deg,#4087fa,#2350c3); border: 0; color: white }
+  .face::before,.face::after { background: white }
+  #live-toggle .wave { color: white }
+  #live-toggle.listening { background: #135ac6; box-shadow: 0 0 0 5px #448cff30 }
+  #automatic-option { padding: 10px; border-radius: 12px; background: var(--warn); color: var(--ink) }
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open], #activity:not([hidden]), #advanced[open] { animation: reveal .18s ease-out }
+  #live-toggle, .editor, #provider { transition: box-shadow .18s, border-color .18s, transform .18s }
+  #live-toggle:hover:enabled { transform: scale(1.06) }
+  @keyframes reveal { from { opacity: 0; transform: translateY(-5px) scale(.99) } }
+}
+@media (max-width: 440px) {
+  .editor { flex-wrap: wrap }
+  .editor textarea { flex-basis: 110px }
+  .editor .row { margin-left: auto; flex-wrap: wrap }
 }

@@ -10,10 +10,10 @@ import time
 from ws_test_server import socket_dir, ws_connection
 from test_chatgpt_provider import _ignore_real_codex_install, codex_launcher, jpeg_frame, send  # noqa: F401  (fixtures)
 
-from freefall.config import Config
-from freefall.providers import chatgpt
-from freefall.server import Hub
-from freefall.server import session as session_mod
+from powerdive.config import Config
+from powerdive.providers import chatgpt
+from powerdive.server import Hub
+from powerdive.server import session as session_mod
 
 
 def stub_settings(codex, **env):

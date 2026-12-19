@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from websockets.exceptions import ConnectionClosedOK
 
-from freefall.config import Config
-from freefall.server.session import Session
+from powerdive.config import Config
+from powerdive.server.session import Session
 
 
 def test_closing_a_disconnected_session_releases_resources_without_sending():

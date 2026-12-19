@@ -22,7 +22,7 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     import brain_host
 
-    from freefall.safety.gate import SafetyGate
+    from powerdive.safety.gate import SafetyGate
 
     gate_test = request.node.nodeid.replace("\\", "/").startswith(GATE_TESTS)
     if gate_test:

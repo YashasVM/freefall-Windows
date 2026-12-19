@@ -45,26 +45,26 @@ try {
   if (-not (Test-Path -LiteralPath $Python)) { throw 'Run pwsh scripts/windows.ps1 setup first.' }
   switch ($Action) {
     'check' {
-      Invoke-Checked cargo @('check', '--locked', '--manifest-path', $Manifest, '-p', 'freefall-windows')
-      Invoke-Checked $Python @('-B', '-c', 'import freefall, win32api, win32security, ntsecuritycon, win32file, pywintypes; print("Windows brain imports OK")')
+      Invoke-Checked cargo @('check', '--locked', '--manifest-path', $Manifest, '-p', 'powerdive-windows')
+      Invoke-Checked $Python @('-B', '-c', 'import powerdive, win32api, win32security, ntsecuritycon, win32file, pywintypes; print("Windows brain imports OK")')
     }
     'test' {
-      $PriorPython = $env:FREEFALL_PYTHON
-      $PriorE2E = $env:FREEFALL_WINDOWS_E2E
+      $PriorPython = $env:POWERDIVE_PYTHON
+      $PriorE2E = $env:POWERDIVE_WINDOWS_E2E
       try {
-        $env:FREEFALL_PYTHON = $Python
+        $env:POWERDIVE_PYTHON = $Python
         # Native desktop tests are a separate isolated-runner gate, never implicit.
-        $env:FREEFALL_WINDOWS_E2E = '0'
+        $env:POWERDIVE_WINDOWS_E2E = '0'
         Invoke-Checked $Python @('-B', '-m', 'pytest', '-p', 'no:cacheprovider')
         Invoke-Checked $Python @('-B', '-m', 'unittest', 'discover', '-s', 'benchmarks', '-p', 'test_*.py')
-        Invoke-Checked cargo @('test', '--locked', '--manifest-path', $Manifest, '-p', 'freefall-client-core', '-p', 'freefall-windows')
+        Invoke-Checked cargo @('test', '--locked', '--manifest-path', $Manifest, '-p', 'powerdive-client-core', '-p', 'powerdive-windows')
       } finally {
-        $env:FREEFALL_PYTHON = $PriorPython
-        $env:FREEFALL_WINDOWS_E2E = $PriorE2E
+        $env:POWERDIVE_PYTHON = $PriorPython
+        $env:POWERDIVE_WINDOWS_E2E = $PriorE2E
       }
     }
     'build' {
-      $BuildArgs = @('build', '--locked', '--manifest-path', $Manifest, '-p', 'freefall-windows')
+      $BuildArgs = @('build', '--locked', '--manifest-path', $Manifest, '-p', 'powerdive-windows')
       if ($Release) { $BuildArgs += '--release' }
       Invoke-Checked cargo $BuildArgs
     }
@@ -79,17 +79,17 @@ try {
       } finally { Pop-Location }
     }
     'desktop-test' {
-      $PriorDesktopPython = $env:FREEFALL_DESKTOP_PYTHON
+      $PriorDesktopPython = $env:POWERDIVE_DESKTOP_PYTHON
       Push-Location -LiteralPath (Join-Path $Root 'clients\windows-desktop')
       try {
-        $env:FREEFALL_DESKTOP_PYTHON = $Python
+        $env:POWERDIVE_DESKTOP_PYTHON = $Python
         Invoke-Checked npm.cmd @('run', 'build')
         Invoke-Checked npm.cmd @('test')
         Invoke-Checked $Python @('-B', '-m', 'pytest', '-p', 'no:cacheprovider', 'tests/test_bridge.py')
         Invoke-Checked cargo @('clippy', '--all-targets', '--locked', '--', '-D', 'warnings')
         Invoke-Checked cargo @('test', '--locked', '--', '--include-ignored', '--test-threads=1')
       } finally {
-        $env:FREEFALL_DESKTOP_PYTHON = $PriorDesktopPython
+        $env:POWERDIVE_DESKTOP_PYTHON = $PriorDesktopPython
         Pop-Location
       }
     }
@@ -131,7 +131,7 @@ try {
         if ($IncludeLocalSpeech) { $MsiArgs.IncludeLocalSpeech = $true }
         & (Join-Path $Root 'clients\windows\packaging\build-msi.ps1') @MsiArgs
         if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 failed (exit $LASTEXITCODE)" }
-        $BuiltMsi = Join-Path $Root "clients\windows\packaging\out\Freefall-Windows-$Version-x64.msi"
+        $BuiltMsi = Join-Path $Root "clients\windows\packaging\out\Powerdive-$Version-x64.msi"
         $VerifyArgs = @{
           MsiPath = $BuiltMsi
           ExpectedVersion = $Version
@@ -155,7 +155,7 @@ try {
       Write-Host "Saved $Destination (offline component timings, not desktop latency)."
     }
     'brain' {
-      Invoke-Checked $Python @('-B', '-m', 'freefall.cli', 'serve', '--provider', 'fake:demo', '--decider', 'local')
+      Invoke-Checked $Python @('-B', '-m', 'powerdive.cli', 'serve', '--provider', 'fake:demo', '--decider', 'local')
     }
   }
 } finally { Pop-Location }

@@ -2,8 +2,8 @@
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_windows::desktop::{self, Config, Event, Mode, Scope};
+use powerdive_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use powerdive_windows::desktop::{self, Config, Event, Mode, Scope};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -60,13 +60,20 @@ fn private_transport_streams_typed_events_and_stops_during_confirmation() {
     say(
         &mut brain,
         "computer.commands",
-        r#"{"cmds":[{"line":"click 10 10","cmd_id":"c1","frame_seq":1}]}"#,
+        r#"{"cmds":[{"line":"click 10 10","cmd_id":"c1","frame_seq":1},{"line":"click invalid","cmd_id":"c2","frame_seq":1}]}"#,
     );
     assert!(matches!(event(), Event::Task(t) if t.state == "active"));
     assert!(matches!(event(), Event::Label(l) if l.label == "Working"));
     assert!(matches!(event(), Event::Say(s) if s.text == "Hi"));
     assert!(matches!(event(), Event::Draw(d) if d.ttl_ms == Some(123)));
-    assert!(matches!(event(), Event::Result { ok: true, .. }));
+    assert!(matches!(
+        event(),
+        Event::Result { ok: true, action: "click", observation: "planned only", .. }
+    ));
+    assert!(matches!(
+        event(),
+        Event::Result { ok: false, action: "click", observation: "executor reported failure", .. }
+    ));
     assert!(text(&mut brain, "computer.command.results").contains("dry-run"));
     say(
         &mut brain,

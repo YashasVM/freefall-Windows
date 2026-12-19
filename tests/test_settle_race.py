@@ -17,11 +17,11 @@ from io import BytesIO
 from PIL import Image
 
 from brain_host import as_brain_host
-from freefall.capture.ring import FrameRing, shows_after
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import HEADER
-from freefall.types import Frame
+from powerdive.capture.ring import FrameRing, shows_after
+from powerdive.decide.fake import FakeDecider
+from powerdive.providers.fake import FakeProvider
+from powerdive.server.session import HEADER
+from powerdive.types import Frame
 from test_server import client, send, until
 
 TIMEOUT = 1.5
@@ -45,9 +45,9 @@ def click_then_done(monkeypatch):
             for line in ("click 10 10", 'done "clicked"'):
                 yield line + "\n"
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: Planner())
     monkeypatch.setattr(
-        "freefall.server.session.get_decider",
+        "powerdive.server.session.get_decider",
         lambda *_: FakeDecider({"step_done": 0.95, "risk": 0, "needs_replan": 0.05}),
     )
 
@@ -198,3 +198,37 @@ def test_session_drops_a_captured_time_after_the_frame_ts(monkeypatch):
 
     seen = asyncio.run(go())
     assert seen[18] is None and seen[19] == 2.9
+
+
+def test_settle_waits_for_a_quiet_window_after_transition():
+    from test_brain import _live
+
+    async def run():
+        brain, *_ = _live("scroll 10 10 0 120\n")
+        brain.cfg.app_response_timeout_s = 1
+        brain._last_dispatch_t = 1
+        brain.ring.push(Frame(b"transition", 100, 60, 2))
+        settle = asyncio.create_task(brain._settle())
+        await asyncio.sleep(0.12)
+        assert not settle.done()
+        brain.ring.push(Frame(b"rendered", 100, 60, 3))
+        await asyncio.sleep(0.15)
+        assert not settle.done()
+        assert await settle is False
+
+    asyncio.run(run())
+
+
+def test_unchanged_mutations_get_targeted_feedback():
+    from powerdive.commands import parse_line
+    from test_brain import _live
+
+    async def run():
+        brain, *_ = _live("")
+        for line in ('type "hello"', 'open "Editor"', "scroll 10 10 0 120", "press ctrl+l", "drag 1 1 20 20"):
+            brain._last_dispatch_t = brain.clock.now()
+            brain._last_mutating_cmd = parse_line(line, width=1280, height=831)
+            assert await brain._settle(), line
+            assert "Verify focus/target" in brain.feedback[-1]
+
+    asyncio.run(run())

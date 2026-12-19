@@ -2,18 +2,18 @@
 //! records. Pure: no Win32 calls, so it is tested on any OS.
 //!
 //! Ported from the Windows port in the aievolutionpl/Voice-control-agent fork
-//! of Freefall, file `src/freefall/act/windows.py`, MIT licensed
+//! of Powerdive, file `src/powerdive/act/windows.py`, MIT licensed
 //! (<https://github.com/aievolutionpl/Voice-control-agent/blob/main/LICENSE>):
 //! the virtual-key table, extended keys,
 //! the 65536-unit absolute pointer mapping, Unicode typing as UTF-16 units and
 //! the wheel range check.
 //!
 //! SendInput posts system input: it moves the user's pointer and goes to the
-//! foreground window. Freefall uses it only in drive mode. Background mode
+//! foreground window. Powerdive uses it only in drive mode. Background mode
 //! acts through UI Automation patterns on the bound target instead.
 
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::{Held, PlannedEvent};
+use powerdive_client_core::lines::Button;
+use powerdive_client_core::plan::{Held, PlannedEvent};
 
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -159,7 +159,7 @@ fn buttons(b: Button) -> (u32, u32) {
 
 /// `dwExtraInfo` of every INPUT record the agent sends: the low-level hooks
 /// see it and the arbiter ignores the agent's own input.
-pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
+pub const EXTRA_INFO: usize = powerdive_client_core::safety::EVENT_TAG as usize;
 
 /// Drive mode never starts while the user holds Shift, Ctrl, Alt or Win:
 /// plain agent input would combine with it into another shortcut.
@@ -168,7 +168,7 @@ pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
 /// ([`held_vks`]) and are left out.
 pub fn modifier_guard(is_down: &dyn Fn(u16) -> bool, agent_holds: &[u16]) -> Result<(), String> {
     if MODIFIER_VKS.iter().any(|vk| !agent_holds.contains(vk) && is_down(*vk)) {
-        return Err("bad_command: release Shift, Ctrl, Alt and Win before Freefall types".into());
+        return Err("bad_command: release Shift, Ctrl, Alt and Win before Powerdive types".into());
     }
     Ok(())
 }
@@ -254,7 +254,7 @@ pub fn drive_checked(
         let sent = send(batch);
         if sent < batch.len() {
             dangling = ups_for(&batch[..sent]);
-            return Err("input: SendInput was blocked part way".into());
+            return Err("input: SendInput was blocked part way (check UIPI/elevation)".into());
         }
         Ok(())
     };
@@ -616,7 +616,7 @@ mod tests {
             modifier_guard(&|vk| vk == 0x41, &[]).is_ok(),
             "a letter is not a modifier"
         );
-        assert_eq!(EXTRA_INFO as i64, freefall_client_core::safety::EVENT_TAG);
+        assert_eq!(EXTRA_INFO as i64, powerdive_client_core::safety::EVENT_TAG);
     }
 
     #[test]

@@ -12,14 +12,14 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
-from freefall.config import Config
-from freefall.mcp import build
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.server import Hub
-from freefall.server.session import HEADER, Session
-from freefall.server.dispatch import WireGate, stale
-from freefall.commands import parse_line
+from powerdive.config import Config
+from powerdive.mcp import build
+from powerdive.decide.fake import FakeDecider
+from powerdive.providers.fake import FakeProvider
+from powerdive.server import Hub
+from powerdive.server.session import HEADER, Session
+from powerdive.server.dispatch import WireGate, stale
+from powerdive.commands import parse_line
 
 # Use a shortcut that triggers the real platform's confirmation rule.
 # A Mac delete shortcut the gate always asks about; the tests using it run as a
@@ -60,7 +60,7 @@ async def client(mode="dry-run", **create):
                 modes=["dry-run", "background", "drive"],
                 **create,
             )
-            await until(ws, "session.created", brain="freefall/0.2")
+            await until(ws, "session.created", brain="powerdive/0.2")
             await until(ws, "computer.label.updated", label="Listening")
             await ws.send(frame())
             await send(ws, "media.frame.meta", seq=17, display=7)
@@ -87,7 +87,7 @@ def test_streaming_and_audio(monkeypatch):
             await ready.wait()
             yield 'done "ok"'
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: Planner())
 
     async def run():
         async with client() as (ws, s):
@@ -205,7 +205,7 @@ def test_drive_consent_omitted_from_planner_hints():
 
 def test_stale_replans(monkeypatch):
     planner = FakeProvider(script=["click 2 3\npress space\n", 'done "new"'])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
 
     async def run():
         async with client() as (ws, s):
@@ -277,7 +277,7 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve as listen
     from websockets.exceptions import InvalidStatus, ConnectionClosedError
-    from freefall import server
+    from powerdive import server
 
     async def run():
         ready = asyncio.get_running_loop().create_future()
@@ -314,11 +314,11 @@ def test_http_auth(monkeypatch):
     import httpx
     import secrets
 
-    monkeypatch.delenv("FREEFALL_MCP_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="FREEFALL_MCP_TOKEN"):
+    monkeypatch.delenv("POWERDIVE_MCP_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="POWERDIVE_MCP_TOKEN"):
         build(http=True).streamable_http_app()
     token = secrets.token_hex(32)
-    monkeypatch.setenv("FREEFALL_MCP_TOKEN", token)
+    monkeypatch.setenv("POWERDIVE_MCP_TOKEN", token)
 
     async def run():
         app = build(http=True).streamable_http_app()
@@ -334,7 +334,7 @@ def test_http_auth(monkeypatch):
                 headers=[auth, ("Accept", "application/json, text/event-stream")],
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             )
-            assert response.status_code == 200 and "freefall_observe" in response.text
+            assert response.status_code == 200 and "powerdive_observe" in response.text
 
     asyncio.run(run())
 
@@ -347,18 +347,18 @@ def test_sdk_tools():
         ):
             tools = (await c.list_tools()).tools
             assert len(tools) == 9 and all(t.description and t.inputSchema for t in tools)
-            assert (await c.call_tool("freefall_observe", {})).content[1].mimeType == "image/jpeg"
-            assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).isError
+            assert (await c.call_tool("powerdive_observe", {})).content[1].mimeType == "image/jpeg"
+            assert (await c.call_tool("powerdive_set_mode", {"mode": "drive"})).isError
             q = dict(name="ok", kind="predicate", instructions="Ready?")
-            assert "probability" in (await c.call_tool("freefall_decide", {"questions": [q]})).content[0].text
-            assert "denied" in (await c.call_tool("freefall_act", {"lines": ['type "sudo test"']})).content[0].text
-            assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).isError
-            result = await c.call_tool("freefall_run_task", {"text": "hello"})
+            assert "probability" in (await c.call_tool("powerdive_decide", {"questions": [q]})).content[0].text
+            assert "denied" in (await c.call_tool("powerdive_act", {"lines": ['type "sudo test"']})).content[0].text
+            assert (await c.call_tool("powerdive_act", {"lines": ["click 500 500"]})).isError
+            result = await c.call_tool("powerdive_run_task", {"text": "hello"})
             key = json.loads(result.content[0].text)["task_id"]
             await until(ws, "computer.commands")
-            assert not (await c.call_tool("freefall_stop", {})).isError
-            assert "stopped" in (await c.call_tool("freefall_task_status", {"id": key})).content[0].text
-            assert "hello" in (await c.call_tool("freefall_tasks", {})).content[0].text
+            assert not (await c.call_tool("powerdive_stop", {})).isError
+            assert "stopped" in (await c.call_tool("powerdive_task_status", {"id": key})).content[0].text
+            assert "hello" in (await c.call_tool("powerdive_tasks", {})).content[0].text
 
     asyncio.run(run())
 
@@ -366,9 +366,9 @@ def test_sdk_tools():
 def test_local_observe_uses_capture_settings(monkeypatch):
     from base64 import b64decode
 
-    from freefall.capture.capturer import Capturer
-    from freefall.capture.gate import downscale
-    from freefall.types import DisplayGeometry
+    from powerdive.capture.capturer import Capturer
+    from powerdive.capture.gate import downscale
+    from powerdive.types import DisplayGeometry
 
     screen = Image.new("RGB", (128, 96), "white")
     display = DisplayGeometry(1, 0, 0, 128, 96, 1)
@@ -383,8 +383,8 @@ def test_local_observe_uses_capture_settings(monkeypatch):
         self.capture_once()
         return self
 
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: Backend())
+    monkeypatch.setattr("powerdive.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("powerdive.capture.backends.make_backend", lambda *_: Backend())
     monkeypatch.setattr(Capturer, "start", capture_one)
 
     async def run():
@@ -397,7 +397,7 @@ def test_local_observe_uses_capture_settings(monkeypatch):
         )
         session = Session(cfg)
         async with create_connected_server_and_client_session(build(session)) as client:
-            result = await client.call_tool("freefall_observe", {})
+            result = await client.call_tool("powerdive_observe", {})
         assert not result.isError
         with Image.open(BytesIO(b64decode(result.content[1].data))) as image:
             assert image.size == (64, 48)
@@ -410,16 +410,16 @@ def test_local_observe_uses_capture_settings(monkeypatch):
 
 
 def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
-    from freefall.mcp import Bridge
-    from freefall.capture.capturer import Capturer
-    from freefall.types import DisplayGeometry, Frame
+    from powerdive.mcp import Bridge
+    from powerdive.capture.capturer import Capturer
+    from powerdive.types import DisplayGeometry, Frame
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
-    monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
+    monkeypatch.setattr("powerdive.mcp.socket_path", lambda _: "unused")
+    monkeypatch.setattr("powerdive.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
     display = DisplayGeometry(1, 0, 0, 128, 96, 1)
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
+    monkeypatch.setattr("powerdive.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("powerdive.capture.backends.make_backend", lambda *_: None)
 
     def fake_start(self):
         self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))
@@ -445,7 +445,7 @@ def test_confirmation_approval_and_task_events(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     # A background task needs a non-scripted planner (fake: runs in dry-run only),
     # so stand one in under a real-looking spec.
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: FakeProvider())
     monkeypatch.setenv(
         "OPENROUTER_API_KEY", "test-key"
     )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
@@ -515,7 +515,7 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     import logging
     from pathlib import Path
     from websockets.asyncio.server import serve as listen
-    from freefall import server
+    from powerdive import server
 
     records: list[logging.LogRecord] = []
 
@@ -601,7 +601,7 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
     used to answer every extra chunk with "Invalid event or busy session".
     Now the rest is dropped quietly, the end says so plainly, and no audio
     leaves the Mac."""
-    from freefall.audio import stt as stt_mod
+    from powerdive.audio import stt as stt_mod
 
     sent = []
     monkeypatch.setattr(stt_mod, "client", lambda *_a, **_k: sent.append(1))  # any request would land here
@@ -617,7 +617,7 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
             await send(ws, "input.audio.end")
             message = (await until(ws, "error", code="audio"))["message"]
             assert message == (
-                "That push to talk ran past 120 s, the most Freefall transcribes at a time. "
+                "That push to talk ran past 120 s, the most Powerdive transcribes at a time. "
                 "Nothing was sent. Say it in shorter parts, or type it."
             )
             # The next push to talk works again.
@@ -638,3 +638,174 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_token_and_host_boundary():
+    from powerdive.server import serve
+    from websockets.exceptions import ConnectionClosedError
+
+    async def run():
+        with pytest.raises(ValueError, match="unsafe-expose"):
+            await serve("0.0.0.0", 0, Config())
+        hub = Hub(Config(provider="fake", decider="fake"), token="session-secret")
+        with socket_dir() as tmp:
+            async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+                await send(ws, "session.create", mode="dry-run", modes=["dry-run"])
+                with pytest.raises(ConnectionClosedError):
+                    await ws.recv()
+            async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+                await send(ws, "session.create", mode="dry-run", modes=["dry-run"], token="session-secret")
+                await until(ws, "session.created")
+
+    asyncio.run(run())
+
+
+def test_guard_all_entry_points_and_numeric_metadata():
+    from types import SimpleNamespace
+
+    async def run():
+        session = Session(Config())
+        session.frame_guard = SimpleNamespace(tripped=True)
+        for method, args in [
+            (session.start, ("task",)),
+            (session.live_act, ([],)),
+            (session.call, ("act",)),
+            (session.insert_answer, ("answer",)),
+            (session.run_instant, (None, None)),
+        ]:
+            with pytest.raises(ValueError, match="frame guard tripped"):
+                await method(*args)
+        for scale in [0, -1, True, float("nan"), "1"]:
+            with pytest.raises(ValueError):
+                await session.receive(json.dumps({"type": "media.frame.meta", "data": {"seq": 1, "scale": scale}}))
+        await session.close()
+
+    asyncio.run(run())
+
+
+def test_pending_commands_and_mcp_options(monkeypatch):
+    async def run():
+        session = Session(Config(), object())
+        session.cmd_id = "c_2"
+        session.pending["c_1"] = asyncio.get_running_loop().create_future()
+        await session.receive(
+            json.dumps({"type": "computer.command.results", "data": {"results": [{"cmd_id": "c_1", "ok": True}]}})
+        )
+        assert session.pending["c_1"].result()["ok"]
+
+        async def start(**kw):
+            return kw
+
+        monkeypatch.setattr(session, "start", start)
+        assert await session.call("run_task", text="hello", decider="local", provider="fake", user=True) == {
+            "text": "hello",
+            "user": False,
+        }
+        await session.close()
+
+    asyncio.run(run())
+
+
+def test_drive_context_and_optional_speech_prompt(monkeypatch):
+    from types import SimpleNamespace
+
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"), SimpleNamespace())
+        s.mode = "drive"
+        s.state = {
+            "frontmost_app": "Editor",
+            "window_title": "Draft",
+            "ax_focus": {"role": "field", "secure": True, "value": "never disclose"},
+        }
+        s.displays = {0: dict(origin=[0, 0], width_pt=128, height_pt=96)}
+        await s.receive(frame())
+        await s.receive(json.dumps({"type": "media.frame.meta", "data": {"seq": 17, "cursor": {"x": 5, "y": 6}}}))
+        await s.receive(
+            json.dumps(
+                {
+                    "type": "ax.elements",
+                    "data": {
+                        "table": "a",
+                        "frame_seq": 17,
+                        "frame": [128, 96],
+                        "elements": [dict(n=1, role="button", title="Save", x=0, y=0, w=15, h=15)],
+                    },
+                }
+            )
+        )
+        brain = s.brain(planning=True)
+        assert brain.elements is s.elements and "Save" in brain.ax_chain(*brain.cursor())[0].label()
+        assert "never disclose" not in str(brain.hints)
+        prompts = []
+
+        async def transcribe(pcm, rate, *, prompt):
+            prompts.append(prompt)
+            return "hello"
+
+        async def start(*args, **kw):
+            pass
+
+        monkeypatch.setattr(s, "start", start)
+        monkeypatch.setattr("powerdive.server.session.heard_speech", lambda *a: True)
+        monkeypatch.setattr("powerdive.server.session.make_stt", lambda *a: SimpleNamespace(transcribe=transcribe))
+        await s.listen(b"test")
+        assert prompts == ["Editor, Draft, Save"]
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_stop_waits_for_live_action_and_preserves_pause(monkeypatch):
+    from types import SimpleNamespace
+
+    async def run():
+        s = Session(Config())
+        started = asyncio.Event()
+        cleaned = []
+
+        async def raw(lines):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await asyncio.sleep(0)
+                cleaned.append(s.stopping)
+
+        monkeypatch.setattr(s, "brain", lambda: SimpleNamespace(raw=raw))
+        action = asyncio.create_task(s.live_act(["press tab"]))
+        await started.wait()
+        await asyncio.gather(s.stop(), s.stop())
+        assert action.cancelled() and cleaned == [True]
+        assert not s.stopping and not s.acting and s.status == "Paused"
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("utterance", ["open spot a fly", "click"])
+def test_instant_fallback_requires_an_identifiable_target(monkeypatch, utterance):
+    async def run():
+        planned = []
+
+        async def plan(self, brain, task, routine=None):
+            planned.append(task.title)
+
+        monkeypatch.setattr(Session, "plan", plan)
+        async with client() as (ws, s):
+            await s.start(utterance)
+            if utterance.startswith("open"):
+                command = (await until(ws, "computer.commands"))["cmds"][0]
+                await send(
+                    ws,
+                    "computer.command.results",
+                    results=[dict(cmd_id=command["cmd_id"], ok=False, error="open_not_found")],
+                )
+            await asyncio.wait_for(s.job, 2)
+            if utterance == "click":
+                error = await until(ws, "error", code="instant")
+                assert "pointer" in error["message"]
+                assert planned == []
+            else:
+                assert planned == [utterance]
+
+    asyncio.run(asyncio.wait_for(run(), 5))

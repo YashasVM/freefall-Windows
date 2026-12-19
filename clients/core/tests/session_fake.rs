@@ -3,13 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::media;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
-use freefall_client_core::protocol::*;
-use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_client_core::{Client, ClientConfig};
+use powerdive_client_core::fakes::{self, FakeHandles};
+use powerdive_client_core::media;
+use powerdive_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use powerdive_client_core::protocol::*;
+use powerdive_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use powerdive_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use powerdive_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
 
 const APP: TargetBinding = TargetBinding {
@@ -52,7 +52,7 @@ impl Brain {
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(private.then_some(APP));
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    let mut cfg = ClientConfig::new("powerdive-test/0.1");
     cfg.mode = mode;
     if private {
         cfg.scope = CaptureScope::Private {
@@ -62,7 +62,7 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
         };
     }
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "powerdive/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     let create = brain.expect("session.create");
@@ -247,6 +247,31 @@ fn confirmations_are_one_shot_expiring_and_bound_to_the_live_session() {
     assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], false);
     assert!(c.pending_confirmation().is_none());
     assert!(c.send_text("after stop").is_err());
+}
+
+#[test]
+fn queued_approvals_are_consumed_by_command_id_in_any_order() {
+    let (mut c, mut b, h) = session(Mode::Background, true);
+    c.cfg.confirm = ConfirmPolicy::Prompt;
+    c.capture_once().unwrap();
+    b.expect("media");
+    b.expect(ev::FRAME_META);
+    b.expect(ev::AX_ELEMENTS);
+    for id in ["a", "b"] {
+        b.say(
+            ev::CONFIRM_REQUEST,
+            json!({"confirm_id":id,"cmd_id":id,"summary":"Save","countdown_s":5}),
+        );
+        c.pump(T).unwrap();
+        assert!(c.confirm(id, true).unwrap());
+        assert_eq!(b.expect(ev::CONFIRM_REPLY)["approved"], true);
+    }
+    for id in ["b", "a"] {
+        let batch = json!([{"cmd_id":id,"line":"press a","frame_seq":1}]);
+        assert_eq!(command(&mut b, &mut c, batch.clone())[0]["ok"], true);
+        assert_eq!(command(&mut b, &mut c, batch)[0]["ok"], false);
+    }
+    assert_eq!(h.posted.borrow().len(), 4);
 }
 
 #[test]
@@ -454,8 +479,8 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
 
 #[test]
 fn windows_private_session_announces_the_selected_display_before_the_first_frame() {
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use powerdive_client_core::backend::{Capture, Frame};
+    use powerdive_client_core::privacy::{CapturePlan, WindowInfo};
 
     struct Screens(fakes::FakeCapture, std::rc::Rc<std::cell::Cell<f64>>);
 
@@ -500,7 +525,7 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
         },
         window_x.clone(),
     ));
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("powerdive-windows/0.1");
     cfg.scope = CaptureScope::Private {
         display: 7,
         binding: APP,
@@ -537,9 +562,9 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
 fn session_create_carries_the_platform() {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "powerdive/0.2"}));
     let mut c = Client::new(
-        ClientConfig::new("freefall-windows/0.1"),
+        ClientConfig::new("powerdive-windows/0.1"),
         client_end,
         fakes::backends(None).0,
     );
@@ -548,9 +573,9 @@ fn session_create_carries_the_platform() {
     let (_, mut brain2) = {
         let (client_end, brain_end) = mem_pair();
         let mut b = Brain(brain_end);
-        b.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        b.say("session.created", json!({"session": "s_1", "brain": "powerdive/0.2"}));
         let mut c = Client::new(
-            ClientConfig::new("freefall-test/0.1"),
+            ClientConfig::new("powerdive-test/0.1"),
             client_end,
             fakes::backends(None).0,
         );
@@ -567,11 +592,11 @@ fn session_create_carries_the_platform() {
 fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(None);
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    let mut cfg = ClientConfig::new("powerdive-test/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "powerdive/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     brain.expect("session.create");
@@ -925,7 +950,7 @@ fn managed_drive_releases_before_confirmation_and_stays_stopped_after_takeover()
 
 #[test]
 fn private_guide_negotiates_draw_uses_the_named_table_and_honors_escape_and_pause() {
-    use freefall_client_core::draw::{Drawing, Feedback, Overlay, Shape};
+    use powerdive_client_core::draw::{Drawing, Feedback, Overlay, Shape};
     use std::{cell::RefCell, rc::Rc};
 
     #[derive(Default)]
@@ -956,7 +981,7 @@ fn private_guide_negotiates_draw_uses_the_named_table_and_honors_escape_and_paus
     let (client, server) = mem_pair();
     let (b, h) = fakes::backends(Some(APP));
     h.tree.borrow_mut().push(button("Next", [102, 57, 55, 18], true));
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("powerdive-windows/0.1");
     cfg.mode = Mode::Guide;
     cfg.scope = CaptureScope::Private {
         binding: APP,
@@ -1013,7 +1038,7 @@ fn private_guide_negotiates_draw_uses_the_named_table_and_honors_escape_and_paus
     assert_eq!(marks.borrow()[2].spec.shape, Shape::Box);
     assert_eq!(marks.borrow()[2].spec.ttl_ms, 650);
     c.on_user_event(UserEvent {
-        tag: freefall_client_core::safety::EVENT_TAG,
+        tag: powerdive_client_core::safety::EVENT_TAG,
         ..esc(0.1)
     })
     .unwrap();
@@ -1038,9 +1063,9 @@ fn private_guide_negotiates_draw_uses_the_named_table_and_honors_escape_and_paus
 
 #[test]
 fn overlay_layout_check_throttles_and_cleans_up_overlay_and_holds_on_change() {
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::draw::{Drawing, Feedback, Overlay};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use powerdive_client_core::backend::{Capture, Frame};
+    use powerdive_client_core::draw::{Drawing, Feedback, Overlay};
+    use powerdive_client_core::privacy::{CapturePlan, WindowInfo};
     use std::{cell::Cell, rc::Rc};
 
     struct LayoutCapture {
@@ -1109,7 +1134,7 @@ fn overlay_layout_check_throttles_and_cleans_up_overlay_and_holds_on_change() {
         checks: checks.clone(),
         broken: broken.clone(),
     });
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("powerdive-windows/0.1");
     cfg.mode = Mode::Guide;
     cfg.scope = CaptureScope::Private {
         binding: APP,
@@ -1157,7 +1182,7 @@ fn overlay_layout_check_throttles_and_cleans_up_overlay_and_holds_on_change() {
         checks: checks.clone(),
         broken: broken.clone(),
     });
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("powerdive-windows/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
     cfg.scope = CaptureScope::Private {
@@ -1195,7 +1220,7 @@ fn overlay_layout_check_throttles_and_cleans_up_overlay_and_holds_on_change() {
 
 #[test]
 fn takeover_and_double_escape_immediately_drop_overlay_and_release_holds() {
-    use freefall_client_core::draw::{Drawing, Feedback, Overlay};
+    use powerdive_client_core::draw::{Drawing, Feedback, Overlay};
     use std::{cell::Cell, rc::Rc};
 
     struct TrackedOverlay {
@@ -1225,7 +1250,7 @@ fn takeover_and_double_escape_immediately_drop_overlay_and_release_holds() {
     let cleared = Rc::new(Cell::new(0));
     let (client, server) = mem_pair();
     let (b, h) = fakes::backends(Some(APP));
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("powerdive-windows/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
     cfg.scope = CaptureScope::Private {
@@ -1268,7 +1293,7 @@ fn takeover_and_double_escape_immediately_drop_overlay_and_release_holds() {
     let cleared = Rc::new(Cell::new(0));
     let (client, server) = mem_pair();
     let (b, _) = fakes::backends(Some(APP));
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("powerdive-windows/0.1");
     cfg.mode = Mode::Guide;
     cfg.scope = CaptureScope::Private {
         binding: APP,
@@ -1293,4 +1318,82 @@ fn takeover_and_double_escape_immediately_drop_overlay_and_release_holds() {
     assert!(c.stopped());
     assert!(dropped.get(), "overlay must be dropped immediately on double Escape");
     assert_eq!(brain.expect(ev::INPUT_NACK)["scope"], json!("escape"));
+}
+
+#[test]
+fn desktop_drive_reuses_scoped_table_and_rejects_same_process_window_switch() {
+    use powerdive_client_core::backend::{Accessibility, AxAction, Foreground};
+    use std::{cell::Cell, rc::Rc};
+    #[derive(Default)]
+    struct Desktop {
+        hwnd: Cell<isize>,
+        reads: Cell<usize>,
+        acts: Cell<usize>,
+    }
+    struct Ax(Rc<Desktop>);
+    impl Accessibility for Ax {
+        fn supports_foreground(&self) -> bool {
+            true
+        }
+        fn foreground(&self, _: [f64; 4]) -> Option<Foreground> {
+            let window = self.0.hwnd.get();
+            (window != 0).then_some(Foreground {
+                owner: APP,
+                window,
+                root: window,
+                bounds: [0, 0, 800, 500],
+            })
+        }
+        fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+            panic!("desktop must never enumerate sibling windows")
+        }
+        fn foreground_tree(&mut self, f: Foreground, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+            assert_eq!(f.window, self.0.hwnd.get());
+            self.0.reads.set(self.0.reads.get() + 1);
+            let mut secure = button("secret", [20, 50, 30, 20], true);
+            secure.secure = true;
+            Ok(vec![button("Save", [20, 20, 30, 20], true), secure])
+        }
+        fn act(&mut self, t: TargetBinding, _: &AxElement, _: &AxAction) -> Result<&'static str, String> {
+            assert_eq!(t, APP);
+            self.0.acts.set(self.0.acts.get() + 1);
+            Ok("ax-press")
+        }
+    }
+    let (tx, rx) = mem_pair();
+    let (mut backends, _) = fakes::backends(None);
+    let desktop = Rc::new(Desktop::default());
+    desktop.hwnd.set(10);
+    backends.ax = Box::new(Ax(desktop.clone()));
+    let mut cfg = ClientConfig::new("powerdive-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(rx);
+    brain.say("session.created", json!({"session":"s_1","brain":"powerdive/0.2"}));
+    let mut c = Client::new(cfg, tx, backends);
+    c.start(T).unwrap();
+    assert_eq!(
+        brain.expect("session.create")["capabilities"],
+        json!(["ax.query", "ax.elements"])
+    );
+    let capture = |c: &mut Client<MemTransport>, b: &mut Brain| {
+        assert!(c.capture_once().unwrap());
+        b.expect("media");
+        b.expect(ev::FRAME_META);
+        b.expect(ev::AX_ELEMENTS)
+    };
+    let table = capture(&mut c, &mut brain);
+    assert_eq!(table["elements"].as_array().unwrap().len(), 1);
+    assert_eq!(capture(&mut c, &mut brain)["unchanged"], true);
+    let press =
+        |id: &str| json!([{"cmd_id":id,"line":"press #1","frame_seq":2,"mode":"drive","element":{"table":"t1","n":1}}]);
+    let result = command(&mut brain, &mut c, press("one"));
+    assert_eq!(desktop.acts.get(), 1, "{result:?}");
+    assert_eq!(desktop.reads.get(), 1);
+    desktop.hwnd.set(11);
+    assert_eq!(command(&mut brain, &mut c, press("two"))[0]["error"], "stale_target");
+    assert_eq!(desktop.acts.get(), 1);
+    assert_ne!(capture(&mut c, &mut brain)["table"], "t1");
+    desktop.hwnd.set(0);
+    assert_eq!(capture(&mut c, &mut brain)["elements"], json!([]));
 }

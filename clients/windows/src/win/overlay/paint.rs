@@ -2,7 +2,7 @@
 //! renderer works on remote desktops without a DirectComposition device.
 
 use super::board::{Mark, Window, distance, paced, padded};
-use freefall_client_core::draw::{PointPx, Rect, Shape};
+use powerdive_client_core::draw::{PointPx, Rect, Shape};
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 use windows::Win32::Graphics::GdiPlus as gp;
@@ -385,6 +385,145 @@ impl<'a> Canvas<'a> {
         Ok((r, pages.len() > 1))
     }
 
+    // Use the same font and layout width for measurement and painting. GDI+
+    // accounts for fallback fonts, explicit line breaks and unbroken words.
+    pub fn bubble_pages(&self, label: &str, scale: f64, max_height: f64) -> Result<Vec<(Vec<u16>, f64)>, String> {
+        let font = Font::new(14. * scale, false)?;
+        let text: Vec<u16> = label.encode_utf16().collect();
+        let mut pages = Vec::new();
+        let mut start = 0;
+        while start < text.len() {
+            let mut size = gp::RectF::default();
+            let mut fit = 0;
+            let area = rect([0., 0., 250. * scale, max_height - 24. * scale]);
+            // SAFETY: GDI+ borrows the UTF-16 slice for this call only.
+            unsafe {
+                check(gp::GdipMeasureString(
+                    self.g,
+                    PCWSTR(text[start..].as_ptr()),
+                    (text.len() - start) as i32,
+                    font.0,
+                    &area,
+                    null(),
+                    &mut size,
+                    &mut fit,
+                    null_mut(),
+                ))?;
+            }
+            if fit <= 0 {
+                return Err("Cannot measure assistant text".into());
+            }
+            let end = (start + fit as usize).min(text.len());
+            pages.push((
+                text[start..end].to_vec(),
+                (size.Height as f64 + 24. * scale).ceil().max(46. * scale),
+            ));
+            start = end;
+        }
+        if pages.is_empty() {
+            pages.push((vec![], 46. * scale));
+        }
+        Ok(pages)
+    }
+
+    pub fn buddy(
+        &self,
+        [left, top]: PointPx,
+        s: f64,
+        pulse: f64,
+        label: &[u16],
+        height: f64,
+        progress: Option<f64>,
+    ) -> Result<(), String> {
+        let width = 310. * s;
+        let radius = 18. * s;
+        let radius = radius.min(height / 2.);
+        let diameter = (2. * radius) as f32;
+        let right = left + width - 2. * radius;
+        let bottom = top + height - 2. * radius;
+        let mut path = null_mut();
+        let mut gradient = null_mut();
+        let rim = Pen::new(0xdfffffff, 1.5 * s)?;
+        let shadow = Pen::new(0x30123354, 4. * s)?;
+        // SAFETY: GDI+ owns the path and gradient until the matching deletes.
+        // Release both on drawing failures as well as successful frames.
+        unsafe {
+            check(gp::GdipCreatePath(gp::FillModeWinding, &mut path))?;
+            let drawn = (|| -> Result<(), String> {
+                for (a, b, angle) in [
+                    (left, top, 180.),
+                    (right, top, 270.),
+                    (right, bottom, 0.),
+                    (left, bottom, 90.),
+                ] {
+                    check(gp::GdipAddPathArc(
+                        path, a as f32, b as f32, diameter, diameter, angle, 90.,
+                    ))?;
+                }
+                check(gp::GdipClosePathFigure(path))?;
+                check(gp::GdipCreateLineBrush(
+                    &point([left, top]),
+                    &point([left, top + height]),
+                    0xfbfafcff,
+                    0xf6e3eeff,
+                    gp::WrapModeTileFlipY,
+                    &mut gradient,
+                ))?;
+                check(gp::GdipDrawPath(self.g, shadow.0, path))?;
+                check(gp::GdipFillPath(self.g, gradient.cast(), path))?;
+                check(gp::GdipDrawPath(self.g, rim.0, path))
+            })();
+            if !gradient.is_null() {
+                gp::GdipDeleteBrush(gradient.cast());
+            }
+            gp::GdipDeletePath(path);
+            drawn?;
+        }
+        self.lines(
+            &[[left + radius, top + 2. * s], [left + width - radius, top + 2. * s]],
+            0xeaffffff,
+            2. * s,
+            false,
+        )?;
+        let halo = (15. + 1.8 * pulse) * s;
+        self.fill(
+            [left + 23. * s - halo, top + 23. * s - halo, halo * 2., halo * 2.],
+            0x35265cff,
+            true,
+        )?;
+        self.fill([left + 10. * s, top + 10. * s, 26. * s, 26. * s], 0xff285bcc, true)?;
+        for (i, base) in [4., 8., 12., 8., 4.].into_iter().enumerate() {
+            let length = (base + pulse * if i % 2 == 0 { 2. } else { 3. }) * s;
+            let x = left + (16. + i as f64 * 3.5) * s;
+            self.lines(
+                &[[x, top + 23. * s - length / 2.], [x, top + 23. * s + length / 2.]],
+                0xffffffff,
+                2. * s,
+                false,
+            )?;
+        }
+        if let Some(fraction) = progress {
+            self.lines(
+                &[
+                    [left + radius, top + height - 5. * s],
+                    [left + radius + (width - 2. * radius) * fraction, top + height - 5. * s],
+                ],
+                0xff2989be,
+                2. * s,
+                false,
+            )?;
+        }
+        if !label.is_empty() {
+            self.string(
+                label,
+                &Font::new(14. * s, false)?,
+                [left + 44. * s, top + 11. * s, 250. * s, height - 20. * s],
+                0xff0a2339,
+            )?;
+        }
+        Ok(())
+    }
+
     /// A paper glider. Its tip follows the ink or a pending safety preview.
     pub fn companion(&self, [x, y]: PointPx, scale: f64, opacity: f64) -> Result<(), String> {
         let path = |p: [PointPx; 3], color: [u8; 4]| {
@@ -554,4 +693,32 @@ impl<'a> Canvas<'a> {
         }
         Ok(redraw)
     }
+}
+
+#[test]
+fn pages_preserve_all_text() {
+    let _graphics = Graphics::start().unwrap();
+    let clip = [0., 0., 344., 360.];
+    let window = Window {
+        id: 0,
+        clip,
+        rect: clip,
+        scale: 1.,
+        scan: Default::default(),
+    };
+    let mut pixels = vec![0; 344 * 360 * 4];
+    let canvas = Canvas::new(&mut pixels, &window).unwrap();
+    let text = "Long reply 🪂 with line breaks.
+"
+    .repeat(160)
+        + &"a".repeat(1600);
+    let pages = canvas.bubble_pages(&text, 1., 340.).unwrap();
+    assert!(pages.len() > 1);
+    let mut result = String::new();
+    for (part, height) in pages {
+        result.push_str(&String::from_utf16(&part).unwrap());
+        assert!(height <= 360.);
+        canvas.buddy([5., 5.], 1., 0., &part, height, Some(0.5)).unwrap();
+    }
+    assert_eq!(result, text);
 }

@@ -2,9 +2,7 @@ import asyncio
 
 import httpx
 
-from freefall.providers import _http
-from freefall.providers.base import Message
-from freefall.providers.openai_compatible import OpenAICompatibleProvider
+from powerdive.providers import _http
 
 
 def collect(monkeypatch, body: str) -> list[str]:
@@ -12,8 +10,11 @@ def collect(monkeypatch, body: str) -> list[str]:
         transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
         async with httpx.AsyncClient(transport=transport) as client:
             monkeypatch.setattr(_http, "client", lambda base_url: client)
-            provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
-            return [s async for s in provider.stream([Message("user", "hello")])]
+            # Test SSE framing independently of the provider's completion checks.
+            return [
+                event["choices"][0]["delta"]["content"]
+                async for event in _http.sse_json("https://example.invalid", headers={}, payload={})
+            ]
 
     return asyncio.run(stream())
 

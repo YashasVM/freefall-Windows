@@ -10,7 +10,7 @@ METRICS = ("capture_jpeg_ms", "uia_query_ms", "uia_insert_ms", "uia_invoke_ms", 
 
 
 def summarize(report):
-    if report.get("protocol") != "freefall-native-components-v1":
+    if report.get("protocol") != "powerdive-native-components-v1":
         raise ValueError("unsupported benchmark protocol")
     rows = report.get("samples")
     if not isinstance(rows, list) or not rows or len(rows) != report.get("attempts"):

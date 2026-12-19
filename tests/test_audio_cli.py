@@ -6,10 +6,10 @@ import os
 
 import pytest
 
-from freefall.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
-from freefall.audio.sources import resample, wav_chunks
-from freefall.cli import build_parser, main
-from freefall.decide.fake import FakeDecider
+from powerdive.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
+from powerdive.audio.sources import resample, wav_chunks
+from powerdive.cli import build_parser, main
+from powerdive.decide.fake import FakeDecider
 
 RATE = 16000
 
@@ -122,20 +122,21 @@ def test_missing_home_recording_reports_the_argument_even_with_a_local_copy(voic
 def test_voice_pipeline_acts_before_utterance_ends(tmp_path):
     path = tmp_path / "speech.wav"
     write_wav(path, silence(0.3) + tone(2.5) + silence(0.8), RATE)
-    intents, finals = [], []
+    prepared, intents, finals = [], [], []
     pipe = VoicePipeline(
         FakeSTT("search for jev in the browser please"),
         FakeDecider({"addressed_to_agent": 0.95, "intent_complete": 0.9}),
         partial_every_s=0.3,
+        on_prepare=prepared.append,
         on_intent=intents.append,
         on_final=finals.append,
     )
     events = asyncio.run(pipe.run(wav_chunks(path, realtime=True, chunk_ms=30)))
-    intent = [e for e in events if e.kind == "intent"]
+    partial = [e for e in events if e.kind == "partial"]
     final = [e for e in events if e.kind == "final"]
-    assert intent and final
-    assert intent[0].t < final[0].t  # started acting before the final transcript
-    assert intents[0] != finals[0]  # the intent came from a partial
+    assert partial and final and prepared
+    assert partial[0].t < final[0].t  # prepared speculatively before final transcript
+    assert intents == finals  # partial transcripts prepare early; intent runs on final
     assert finals == ["search for jev in the browser please"]
 
 
@@ -207,8 +208,8 @@ def test_voice_source_failure_is_reported_not_hung(monkeypatch):
     the source is a stub that raises."""
     import types
 
-    from freefall import audio, cli
-    from freefall.config import Config
+    from powerdive import audio, cli
+    from powerdive.config import Config
 
     async def broken_mic(*_a, **_k):
         raise RuntimeError("live mic needs the voice extra")
@@ -242,11 +243,11 @@ def test_openai_transcription_language(monkeypatch, tmp_path, setting, expected)
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import load_config
+    from powerdive.audio import stt as stt_mod
+    from powerdive.config import load_config
 
-    monkeypatch.delenv("FREEFALL_STT_LANGUAGE", raising=False)
-    monkeypatch.delenv("FREEFALL_OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("POWERDIVE_STT_LANGUAGE", raising=False)
+    monkeypatch.delenv("POWERDIVE_OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     config_file = tmp_path / "config.toml"
     config_file.write_text(setting, encoding="utf-8")
@@ -284,8 +285,8 @@ def test_gemini_stt_mocked(monkeypatch):
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from powerdive.audio import stt as stt_mod
+    from powerdive.config import Config
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     seen = {}
@@ -317,8 +318,8 @@ def _stt_capture(monkeypatch, spec, env=None):
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from powerdive.audio import stt as stt_mod
+    from powerdive.config import Config
 
     for name in ("OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -366,8 +367,8 @@ def test_deepseek_stt_mocked(monkeypatch):
     import httpx
     import pytest
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from powerdive.audio import stt as stt_mod
+    from powerdive.config import Config
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     seen = []
@@ -399,8 +400,8 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
     import httpx
     import pytest
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from powerdive.audio import stt as stt_mod
+    from powerdive.config import Config
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     seen = []

@@ -6,19 +6,20 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::fakes;
-use freefall_client_core::privacy::CaptureScope;
-pub use freefall_client_core::protocol::Mode;
-use freefall_client_core::protocol::{
+use powerdive_client_core::backend::Backends;
+use powerdive_client_core::fakes;
+use powerdive_client_core::privacy::CaptureScope;
+pub use powerdive_client_core::protocol::Mode;
+use powerdive_client_core::protocol::{
     BrainEvent, ConfirmRequest, InkDraw, LabelUpdated, Say, SessionCreated, TaskUpdated,
 };
-use freefall_client_core::safety::{ConfirmPolicy, StopToken};
-use freefall_client_core::session::{Client, ClientConfig, UserMonitor};
-use freefall_client_core::transport::{Transport, WsTransport};
+use powerdive_client_core::safety::{ConfirmPolicy, StopToken};
+use powerdive_client_core::session::{Client, ClientConfig, UserMonitor};
+use powerdive_client_core::transport::{Transport, WsTransport};
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
-const POLL: Duration = Duration::from_millis(25);
+pub const ALL_DISPLAYS: u32 = u32::MAX;
+const POLL: Duration = Duration::from_millis(12);
 const FOCUS_TIMEOUT: Duration = Duration::from_secs(15);
 const CONSENT_TTL: Duration = Duration::from_secs(120);
 
@@ -35,6 +36,33 @@ pub fn open_local(name: &str) -> Result<(), String> {
     crate::launch::open(name)
 }
 
+#[cfg(windows)]
+pub use crate::win::overlay::Pointer;
+
+#[cfg(windows)]
+mod window_action;
+#[cfg(windows)]
+pub use window_action::window_action;
+
+/// Close a single matching app window normally, leaving save dialogs to the user.
+#[cfg(windows)]
+pub fn close_local(name: &str) -> Result<(), String> {
+    let pointer = Pointer::start("Closing app…").ok();
+    close_with_pointer(name, pointer.as_ref(), &std::sync::atomic::AtomicBool::new(false))
+}
+
+#[cfg(windows)]
+pub fn close_with_pointer(
+    name: &str,
+    pointer: Option<&Pointer>,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("Name an app to close.".into());
+    }
+    window_action("close", name, pointer, stop)
+}
+
 #[derive(Clone, Debug)]
 pub enum Scope {
     Demo,
@@ -49,17 +77,48 @@ pub struct Config {
     pub scope: Scope,
 }
 
-/// Created only by the Rust host after reviewing a single private request.
+/// Issued by the Rust host for one app request or one authorized desktop utterance.
 /// Consumed on start. No Clone, serde, URL or CLI equivalent.
 pub struct DriveConsent {
-    app: App,
+    allowed: Vec<App>,
+    display: u32,
+    #[cfg(windows)]
+    layout: crate::win::capture::DisplayLayout,
+    app: Option<App>,
     issued: Instant,
 }
 
 impl DriveConsent {
+    pub fn for_primary_desktop() -> Self {
+        Self::for_display(1)
+    }
+
+    pub fn for_display(display: u32) -> Self {
+        Self {
+            display,
+            allowed: Vec::new(),
+            #[cfg(windows)]
+            layout: crate::win::capture::display_layout(),
+            app: None,
+            issued: Instant::now(),
+        }
+    }
+
+    pub fn restrict_to(&mut self, apps: Vec<App>) -> Result<(), String> {
+        if self.app.is_some() || apps.is_empty() || !self.allowed.is_empty() {
+            return Err("Choose a new desktop task to change the allowed apps.".into());
+        }
+        self.allowed = apps;
+        Ok(())
+    }
+
     pub fn for_app(app: App) -> Self {
         Self {
-            app,
+            display: 0,
+            allowed: Vec::new(),
+            #[cfg(windows)]
+            layout: Vec::new(),
+            app: Some(app),
             issued: Instant::now(),
         }
     }
@@ -76,7 +135,12 @@ impl Options {
     fn validate(&self, config: &Config) -> Result<(), String> {
         match (&config.scope, config.mode, &self.drive_consent) {
             (Scope::Private(app), Mode::Drive, Some(token))
-                if token.app == *app && token.issued.elapsed() < CONSENT_TTL => {}
+                if token.app.as_ref() == Some(app) && token.issued.elapsed() < CONSENT_TTL => {}
+            (Scope::FullScreen { display }, Mode::Drive, Some(token))
+                if *display != 0
+                    && token.display == *display
+                    && token.app.is_none()
+                    && token.issued.elapsed() < CONSENT_TTL => {}
             (_, Mode::Drive, _) => return Err("drive needs fresh consent for the selected app".into()),
             (_, _, Some(_)) => return Err("drive consent in a non-drive session".into()),
             (Scope::Demo, mode, _) if mode != Mode::DryRun => return Err("demo requires dry-run mode".into()),
@@ -104,11 +168,55 @@ pub enum Event {
     },
     Result {
         cmd_id: String,
+        action: &'static str,
+        observation: &'static str,
         ok: bool,
         error: Option<String>,
     },
     Error(String),
     Stopped,
+}
+
+fn action_kind(verb: &str) -> &'static str {
+    match verb.trim_end_matches(':').to_ascii_lowercase().as_str() {
+        "move" | "mouse_move" | "hover" => "move",
+        "click" | "rightclick" | "right_click" | "double" | "doubleclick" | "double_click" | "dblclick" => "click",
+        "drag" => "drag",
+        "scroll" => "scroll",
+        "type" | "write" | "el_type" => "type",
+        "press" | "el_press" | "key" | "hotkey" | "keypress" => "press",
+        "focus" | "el_focus" => "focus",
+        "hold" => "hold",
+        "release" => "release",
+        "open" => "open",
+        "wait" | "sleep" => "wait",
+        "inspect" => "inspect",
+        "say" | "done" | "finish" | "note" | "task" => "planner signal",
+        verb if powerdive_client_core::draw::Shape::parse(verb).is_some() => "draw",
+        _ => "command",
+    }
+}
+
+/// Live guidance stays on the primary display authorized for this session.
+#[cfg(windows)]
+pub fn foreground_guide_app() -> Option<App> {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow},
+        UI::WindowsAndMessaging::GetForegroundWindow,
+    };
+    // SAFETY: borrowed handles are only used for display and owner checks.
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid()
+        || unsafe {
+            MonitorFromWindow(front, MONITOR_DEFAULTTONULL) != MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONULL)
+        }
+    {
+        return None;
+    }
+    let pid = crate::win::probe::owner_of(front).0;
+    let app = apps().into_iter().find(|a| a.pid == pid)?;
+    (unsafe { GetForegroundWindow() } == front).then_some(app)
 }
 
 /// Return visible app instances, never window titles or absolute image paths.
@@ -154,6 +262,7 @@ enum Command {
 
 #[derive(Default)]
 struct State {
+    metrics: powerdive_client_core::session::CaptureMetrics,
     ready: bool,
     busy: bool,
     // Drive consent covers exactly one prompt, even if the caller keeps the session alive.
@@ -172,6 +281,9 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn metrics(&self) -> powerdive_client_core::session::CaptureMetrics {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).metrics
+    }
     pub fn set_drawing_paused(&self, paused: bool) -> Result<(), String> {
         self.overlay_control(Command::PauseDrawing(paused))
     }
@@ -291,7 +403,7 @@ fn spawn<T: Transport>(
     let worker_requested_stop = requested_stop.clone();
     let worker_state = state.clone();
     let worker = thread::Builder::new()
-        .name("freefall-session".into())
+        .name("powerdive-session".into())
         .spawn(move || {
             let result = connect().and_then(|t| run(config, options, t, &rx, &worker_stop, &worker_state, &mut emit));
             let result = if worker_requested_stop.stopped()
@@ -326,14 +438,13 @@ struct Environment {
     backends: Backends,
     scope: CaptureScope,
     monitor: UserMonitor,
-    overlay: Option<Box<dyn freefall_client_core::draw::Overlay>>,
+    overlay: Option<Box<dyn powerdive_client_core::draw::Overlay>>,
 }
 
 #[cfg(windows)]
 fn native(scope: &Scope, stop: &StopToken, options: &Options) -> Result<Environment, String> {
     use crate::win;
-    use freefall_client_core::privacy::{TargetBinding, private_display};
-    win::init()?;
+    use powerdive_client_core::privacy::{TargetBinding, private_display};
     let target = match scope {
         Scope::Private(app) if apps().contains(app) => Some(TargetBinding {
             pid: app.pid,
@@ -343,7 +454,28 @@ fn native(scope: &Scope, stop: &StopToken, options: &Options) -> Result<Environm
         Scope::FullScreen { .. } => None,
         Scope::Demo => unreachable!(),
     };
-    let b = win::session_backends(target, stop.clone(), options.drive_consent.is_some())?;
+    let allowed: Vec<_> = options
+        .drive_consent
+        .iter()
+        .flat_map(|c| &c.allowed)
+        .map(|a| TargetBinding {
+            pid: a.pid,
+            start_time: a.start_time,
+        })
+        .collect();
+    if allowed
+        .iter()
+        .any(|a| win::probe::start_time(a.pid) != Some(a.start_time))
+    {
+        return Err("An allowed app exited. Refresh and review the task.".into());
+    }
+    let b = win::session_backends(target, stop.clone(), options.drive_consent.is_some(), allowed)?;
+    if let Some(token) = &options.drive_consent
+        && token.app.is_none()
+        && token.layout != win::capture::display_layout()
+    {
+        return Err("Display layout changed. Review the desktop again.".into());
+    }
     let scope = match scope {
         Scope::Private(app) => {
             let binding = target.expect("validated app");
@@ -368,7 +500,7 @@ fn native(scope: &Scope, stop: &StopToken, options: &Options) -> Result<Environm
             options.companion,
             stop.clone(),
             clicks,
-        )?) as Box<dyn freefall_client_core::draw::Overlay>)
+        )?) as Box<dyn powerdive_client_core::draw::Overlay>)
     } else {
         None
     };
@@ -399,6 +531,12 @@ fn run<T: Transport>(
     cfg.mode = config.mode;
     cfg.drive_consent = options.drive_consent.is_some();
     cfg.confirm = ConfirmPolicy::Prompt;
+    // The native backends move into Client. Keep this apartment alive until
+    // Client and the environment have both been dropped, including on error.
+    #[cfg(windows)]
+    let _com = (!matches!(config.scope, Scope::Demo))
+        .then(crate::win::init)
+        .transpose()?;
     let env = match config.scope {
         Scope::Demo => Environment {
             backends: fakes::backends(None).0,
@@ -432,9 +570,12 @@ fn run<T: Transport>(
     if !c.capture_once()? {
         return Err("no shareable frame from the selected app".into());
     }
+    state.lock().unwrap().metrics = c.metrics;
     state.lock().unwrap().ready = true;
     emit(Event::Ready(created));
     let mut last_frame = Instant::now();
+    let mut reaction = None;
+    let observe_input = matches!(config.mode, Mode::Drive | Mode::Background);
     let mut pending = None;
     let mut approval: Option<(String, Instant)> = None;
     let mut active = None;
@@ -490,6 +631,41 @@ fn run<T: Transport>(
                 confirm_id: pending.take().unwrap(),
             });
         }
+        let commands = match &event {
+            Some(BrainEvent::Commands(batch)) => batch.cmds.as_slice(),
+            _ => &[],
+        };
+        for r in c.results.drain(..) {
+            let action = commands.iter().find(|cmd| cmd.cmd_id == r.cmd_id)
+                .and_then(|cmd| {
+                    cmd.line.trim_start().split(|c: char| !c.is_ascii_alphabetic() && c != '_').next()
+                })
+                .map(action_kind)
+                .unwrap_or("command");
+            if observe_input && r.ok {
+                reaction = Some(Instant::now());
+            }
+            let observation = if !r.ok {
+                "executor reported failure"
+            } else if let Some(observed) = &r.observed {
+                match observed["via"].as_str() {
+                    Some("noop") => "no input posted",
+                    Some("dry-run") => "planned only",
+                    Some("overlay") => "executor reported drawing",
+                    Some("ax-value") if observed["value_verified"].as_bool() == Some(true) => "input value verified",
+                    _ => "executor reported ok",
+                }
+            } else {
+                "executor reported ok"
+            };
+            emit(Event::Result {
+                cmd_id: r.cmd_id,
+                action,
+                observation,
+                ok: r.ok,
+                error: r.error,
+            });
+        }
         match event {
             Some(BrainEvent::TaskUpdated(t)) => {
                 if t.state == "active" {
@@ -518,19 +694,25 @@ fn run<T: Transport>(
             }
             _ => {}
         }
-        for r in c.results.drain(..) {
-            emit(Event::Result {
-                cmd_id: r.cmd_id,
-                ok: r.ok,
-                error: r.error,
-            });
-        }
         // The CLI accumulates a transcript. The desktop consumes events as they arrive.
         c.log.clear();
         c.labels.clear();
         c.said.clear();
-        if !stop.stopped() && state.lock().unwrap().busy && last_frame.elapsed() >= Duration::from_secs(1) {
+        // Observe focus changes and delayed page loads promptly after input.
+        // Return to idle cadence while the planner is thinking.
+        let refresh_due = reaction.is_some_and(|posted| {
+            posted.elapsed() >= Duration::from_millis(32)
+                && (last_frame <= posted
+                    || posted.elapsed() < Duration::from_millis(650)
+                        && last_frame.elapsed() >= Duration::from_millis(125))
+        });
+        if !stop.stopped()
+            && pending.is_none()
+            && state.lock().unwrap().busy
+            && (refresh_due || last_frame.elapsed() >= Duration::from_secs(1))
+        {
             refresh(&mut c)?;
+            state.lock().unwrap().metrics = c.metrics;
             last_frame = Instant::now();
         }
     }
@@ -538,12 +720,12 @@ fn run<T: Transport>(
 }
 
 #[cfg(windows)]
-fn in_front(target: freefall_client_core::privacy::TargetBinding) -> bool {
+fn in_front(target: powerdive_client_core::privacy::TargetBinding) -> bool {
     crate::win::input::in_front(target)
 }
 
 #[cfg(not(windows))]
-fn in_front(_: freefall_client_core::privacy::TargetBinding) -> bool {
+fn in_front(_: powerdive_client_core::privacy::TargetBinding) -> bool {
     false
 }
 
@@ -587,9 +769,17 @@ mod tests {
         for mode in [Mode::DryRun, Mode::Guide, Mode::Background] {
             assert!(options.validate(&Config { mode, ..config.clone() }).is_err());
         }
+        let desktop = Options {
+            drive_consent: Some(DriveConsent::for_primary_desktop()),
+            ..Options::default()
+        };
+        assert!(desktop.validate(&config).is_err());
+        assert!(desktop.validate(&changed).is_ok());
+        changed.scope = Scope::FullScreen { display: 2 };
+        assert!(desktop.validate(&changed).is_err());
         options.drive_consent.as_mut().unwrap().issued -= CONSENT_TTL;
         assert!(options.validate(&config).is_err());
         assert!(start(config.clone(), |_| {}).is_err());
-        assert!(start_with_transport(config, freefall_client_core::transport::mem_pair().0, |_| {}).is_err());
+        assert!(start_with_transport(config, powerdive_client_core::transport::mem_pair().0, |_| {}).is_err());
     }
 }

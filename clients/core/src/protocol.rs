@@ -1,5 +1,5 @@
 //! Client <-> brain wire contract, v1. The source of truth is
-//! `protocol/freefall-protocol.v1.json`; `clients/core/tests/spec.rs` checks this file
+//! `protocol/powerdive-protocol.v1.json`; `clients/core/tests/spec.rs` checks this file
 //! against it.
 
 use serde::{Deserialize, Serialize};
@@ -134,14 +134,14 @@ impl Mode {
 /// (ctrl shortcuts on Windows and Linux, cmd on macOS).
 pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
-/// The platform a client binary declares, from its name: "freefall-windows/…"
-/// is windows, "freefall-linux/…" linux. Other names (tests) declare none and
+/// The platform a client binary declares, from its name: "powerdive-windows/…"
+/// is windows, "powerdive-linux/…" linux. Other names (tests) declare none and
 /// the brain assumes macOS.
 pub fn platform_of(client_name: &str) -> Option<&'static str> {
     let base = client_name.split('/').next().unwrap_or_default();
     match base {
-        "freefall-windows" => Some("windows"),
-        "freefall-linux" => Some("linux"),
+        "powerdive-windows" => Some("windows"),
+        "powerdive-linux" => Some("linux"),
         _ => None,
     }
 }
@@ -502,10 +502,10 @@ mod tests {
 
     #[test]
     fn platform_comes_from_the_client_binary() {
-        assert_eq!(platform_of("freefall-windows/0.1"), Some("windows"));
-        assert_eq!(platform_of("freefall-linux/0.1"), Some("linux"));
-        assert_eq!(platform_of("freefall-test/0.1"), None);
-        assert_eq!(platform_of("freefall-windows-evil/0.1"), None);
+        assert_eq!(platform_of("powerdive-windows/0.1"), Some("windows"));
+        assert_eq!(platform_of("powerdive-linux/0.1"), Some("linux"));
+        assert_eq!(platform_of("powerdive-test/0.1"), None);
+        assert_eq!(platform_of("powerdive-windows-evil/0.1"), None);
         assert!(PLATFORMS.contains(&"windows"));
     }
 

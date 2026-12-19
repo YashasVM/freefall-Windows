@@ -46,9 +46,17 @@ pub struct Settings {
     pub provider: Provider,
     pub model: String,
     #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
     pub privacy: Privacy,
     #[serde(default)]
     pub companion: bool,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub pace: u8,
+    #[serde(default)]
+    pub shortcut: u8,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,14 +73,28 @@ impl Default for Settings {
         Self {
             provider: Provider::Fake,
             model: "demo".into(),
+            profile: String::new(),
             privacy: Privacy::default(),
             companion: false,
+            instructions: String::new(),
+            pace: 0,
+            shortcut: 0,
         }
     }
 }
 
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
+        if !self.profile.is_empty() && !valid_profile(&self.profile) {
+            return Err("Choose a local Codex profile.".into());
+        }
+        if self.instructions.chars().count() > 800
+            || self.instructions.contains('\0')
+            || self.pace > 2
+            || self.shortcut > 2
+        {
+            return Err("Check the assistant preferences.".into());
+        }
         if self.privacy.recent && !self.privacy.history {
             return Err("Enable history before sharing recent requests.".into());
         }
@@ -103,8 +125,15 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(_) => return Err("Could not read settings. Check your profile permissions.".into()),
         };
-        let settings: Self =
+        let mut settings: Self =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid settings. Save them again to reset.")?;
+        if settings.provider == Provider::Chatgpt && settings.profile.is_empty() {
+            settings.profile = fs::read_to_string(dir.join("codex-profile"))
+                .ok()
+                .map(|name| name.trim().to_owned())
+                .filter(|name| valid_profile(name))
+                .unwrap_or_else(|| ".codex".into());
+        }
         settings.validate()?;
         Ok(settings)
     }
@@ -118,6 +147,30 @@ impl Settings {
             .and_then(|()| fs::rename(&next, dir.join("settings.json")))
             .map_err(|_| "Could not save settings. Check your profile permissions.".into())
     }
+}
+
+pub fn valid_profile(name: &str) -> bool {
+    name == ".codex"
+        || name.strip_prefix(".codex-").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
+}
+
+pub fn profiles() -> Vec<String> {
+    let mut names = vec![".codex".to_owned()];
+    if let Some(home) = std::env::var_os("USERPROFILE")
+        && let Ok(entries) = fs::read_dir(home)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if valid_profile(&name) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
 }
 
 #[cfg(test)]
@@ -134,6 +187,22 @@ mod tests {
         assert!(Provider::Vercel.uses_api_key());
         settings.privacy.recent = true;
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn profile_names_cannot_escape_the_user_directory() {
+        for name in [".codex", ".codex-3", ".codex-additional"] {
+            assert!(valid_profile(name));
+        }
+        for name in [
+            ".codex-",
+            ".codex-..",
+            ".codex-/tmp",
+            "C:/Users",
+            ".codex-other\\profile",
+        ] {
+            assert!(!valid_profile(name));
+        }
     }
 
     #[test]

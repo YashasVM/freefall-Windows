@@ -3,9 +3,9 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use powerdive_client_core::backend::AxAction;
+use powerdive_client_core::privacy::{AxNode, TargetBinding};
+use powerdive_client_core::protocol::AxElement;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -82,6 +82,50 @@ pub const MAX_VALUE_CHARS: usize = 200;
 /// Missing ownership or secure-state properties are never treated as safe.
 pub fn readable(target: TargetBinding, pid: Option<u32>, password: Option<bool>) -> bool {
     target.pid != 0 && pid == Some(target.pid) && password == Some(false)
+}
+
+/// Follow only the WebView runtime chain, rejecting reused parent PIDs.
+#[cfg(any(windows, test))]
+pub(crate) fn webview_descendant(
+    target: TargetBinding,
+    mut pid: u32,
+    mut info: impl FnMut(u32) -> Option<(u32, u64, String)>,
+) -> bool {
+    let mut latest = u64::MAX;
+    for _ in 0..16 {
+        if pid == 0 || pid == target.pid {
+            return false;
+        }
+        let Some((parent, created, image)) = info(pid) else {
+            return false;
+        };
+        if created < target.start_time
+            || created > latest
+            || !image
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|n| n.eq_ignore_ascii_case("msedgewebview2.exe"))
+        {
+            return false;
+        }
+        if parent == target.pid {
+            return target.pid != 0;
+        }
+        latest = created;
+        pid = parent;
+    }
+    false
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn readable_with_webview(
+    target: TargetBinding,
+    pid: Option<u32>,
+    password: Option<bool>,
+    verified: impl FnOnce(u32) -> bool,
+) -> bool {
+    readable(target, pid, password)
+        || (target.pid != 0 && password == Some(false) && pid.is_some_and(|p| p != 0 && p != target.pid && verified(p)))
 }
 
 /// Is the value of this element read for the table? Text fields and combo
@@ -182,36 +226,32 @@ pub fn locate<'a>(
     start_time: &dyn Fn(u32) -> Option<u64>,
     target: TargetBinding,
 ) -> Option<&'a UiaElement> {
-    fn walk<'a>(
-        e: &'a UiaElement,
-        el: &AxElement,
-        start_time: &dyn Fn(u32) -> Option<u64>,
-        target: TargetBinding,
-    ) -> Option<&'a UiaElement> {
-        if e.is_password || start_time(e.process_id) != Some(target.start_time) || e.process_id != target.pid {
-            return None;
-        }
-        let n = to_ax(
-            &UiaElement {
-                children: Vec::new(),
-                ..e.clone()
-            },
-            start_time,
-        );
-        let close = |a: i64, b: i64| (a - b).abs() <= 1;
-        if n.role == el.role
-            && (n.title.as_ref(), n.label.as_ref(), n.id.as_ref())
-                == (el.title.as_ref(), el.label.as_ref(), el.id.as_ref())
-            && close(n.rect[0], el.x)
-            && close(n.rect[1], el.y)
-            && close(n.rect[2], el.w)
-            && close(n.rect[3], el.h)
-        {
-            return Some(e);
-        }
-        e.children.iter().find_map(|c| walk(c, el, start_time, target))
+    if start_time(target.pid) != Some(target.start_time) {
+        return None;
     }
-    roots.iter().find_map(|r| walk(r, el, start_time, target))
+    let mut pending: Vec<_> = roots.iter().collect();
+    let mut found = None;
+    while let Some(e) = pending.pop() {
+        if e.is_password || e.process_id != target.pid {
+            continue;
+        }
+        pending.extend(&e.children);
+        if role(e.control_type) == el.role
+            && e.rect
+                .iter()
+                .zip([el.x, el.y, el.w, el.h])
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+            && non_empty(&e.name) == el.title
+            && non_empty(&e.help_text) == el.label
+            && non_empty(&e.automation_id) == el.id
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(e);
+        }
+    }
+    found
 }
 
 /// What the backend does through UI Automation for one action.
@@ -270,7 +310,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::privacy::element_table;
+    use powerdive_client_core::privacy::element_table;
 
     #[test]
     fn foreign_unknown_and_secure_nodes_are_pruned_before_reading_values() {
@@ -286,6 +326,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn webview_requires_a_live_lineage_and_explicit_non_password() {
+        let target = TargetBinding {
+            pid: 10,
+            start_time: 100,
+        };
+        let child = |id| {
+            webview_descendant(target, id, |p| {
+                Some((p - 1, 90 + p as u64, "msedgewebview2.exe".into()))
+            })
+        };
+        assert!(readable_with_webview(target, Some(12), Some(false), child));
+        for secure in [None, Some(true)] {
+            assert!(!readable_with_webview(target, Some(12), secure, child));
+        }
+        assert!(!webview_descendant(target, 11, |_| Some((
+            10,
+            99,
+            "msedgewebview2.exe".into()
+        ))));
+        assert!(!webview_descendant(target, 11, |_| Some((10, 101, "other.exe".into()))));
+    }
     #[test]
     fn a_document_is_not_a_text_field() {
         // The brain treats "field" as a text field that keeps focus; a
@@ -410,6 +472,7 @@ mod tests {
                 .handle,
             2
         );
+        assert!(locate(&[window.clone(), window.clone()], button, &start, me).is_none());
         let mut moved = button.clone();
         moved.y += 5;
         assert!(locate(std::slice::from_ref(&window), &moved, &start, me).is_none());

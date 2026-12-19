@@ -6,8 +6,8 @@
 //! Also: a full-screen frame, and the hooks seeing Esc twice.
 //!
 //! These inject input and capture the screen, so they only run when
-//! FREEFALL_WINDOWS_E2E=1 (CI sets it). Once opted in, the brain test requires
-//! FREEFALL_PYTHON to point at a Python with the brain installed.
+//! POWERDIVE_WINDOWS_E2E=1 (CI sets it). Once opted in, the brain test requires
+//! POWERDIVE_PYTHON to point at a Python with the brain installed.
 #![cfg(windows)]
 
 use std::cell::RefCell;
@@ -18,19 +18,19 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
-use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
-use freefall_client_core::safety::{Decision, InputArbiter};
-use freefall_client_core::transport::WsTransport;
-use freefall_client_core::{Client, ClientConfig};
-use freefall_windows::{CLIENT_NAME, win};
+use powerdive_client_core::backend::{Accessibility, AxAction, Capture, Frame};
+use powerdive_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
+use powerdive_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
+use powerdive_client_core::safety::{Decision, InputArbiter};
+use powerdive_client_core::transport::WsTransport;
+use powerdive_client_core::{Client, ClientConfig};
+use powerdive_windows::{CLIENT_NAME, win};
 
 const SECRET: &str = "fixture-secret-7f3a";
 
 fn enabled() -> bool {
-    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
-        eprintln!("skipped: set FREEFALL_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
+    if std::env::var("POWERDIVE_WINDOWS_E2E").as_deref() != Ok("1") {
+        eprintln!("skipped: set POWERDIVE_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
         return false;
     }
     true
@@ -65,8 +65,8 @@ fn lines(child: &mut Child) -> Receiver<String> {
 
 /// The real brain with the scripted fake model, reading its replies from `script`.
 fn brain(script: &PathBuf) -> (Proc, String) {
-    let python = std::env::var("FREEFALL_PYTHON")
-        .expect("FREEFALL_WINDOWS_E2E=1 requires FREEFALL_PYTHON with the brain installed");
+    let python = std::env::var("POWERDIVE_PYTHON")
+        .expect("POWERDIVE_WINDOWS_E2E=1 requires POWERDIVE_PYTHON with the brain installed");
     let root = repo();
     let data = root.join(".scratch").join("fake-brain-windows");
     std::fs::create_dir_all(&data).unwrap();
@@ -75,7 +75,7 @@ fn brain(script: &PathBuf) -> (Proc, String) {
         .args(["--provider", "fake:scripted", "--data-dir"])
         .arg(&data)
         .current_dir(&root)
-        .env("FREEFALL_FAKE_SCRIPT_FILE", script)
+        .env("POWERDIVE_FAKE_SCRIPT_FILE", script)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -108,7 +108,7 @@ fn fixture() -> Fixture {
 }
 
 fn marked_fixture(args: &[&str]) -> Fixture {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_powerdive-fixture"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -191,12 +191,12 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
     std::fs::write(&script, "done \"nothing yet\"\n").unwrap();
     let (_brain, url) = brain(&script);
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = fixture();
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {
-        match win::find_target("freefall-fixture") {
+        match win::find_target("powerdive-fixture") {
             Ok(t) => break t,
             Err(e) if Instant::now() > deadline => panic!("{e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -223,7 +223,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     cfg.scope = CaptureScope::Private {
         display: 1,
         binding: target,
-        name: "freefall-fixture".into(),
+        name: "powerdive-fixture".into(),
     };
     assert_eq!(cfg.platform.as_deref(), Some("windows"));
     let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
@@ -252,7 +252,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     std::fs::write(
         &script,
         format!(
-            "type #{} \"hello from freefall\"\npress #{}\ndone \"typed and pressed\"\n",
+            "type #{} \"hello from powerdive\"\npress #{}\ndone \"typed and pressed\"\n",
             field.n.unwrap(),
             button.n.unwrap()
         ),
@@ -291,7 +291,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         .out
         .recv_timeout(Duration::from_secs(5))
         .expect("the fixture saw no press");
-    assert_eq!(pressed, "pressed name=hello from freefall");
+    assert_eq!(pressed, "pressed name=hello from powerdive");
 
     // Privacy: the secret never left the client, nothing else was read.
     let mut seen = Vec::new();
@@ -314,7 +314,7 @@ fn private_pixels_stay_with_the_selected_instance_under_occlusion_and_exit() {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let selected = marked_fixture(&["--green"]);
     let binding = TargetBinding {
         pid: selected.pid,
@@ -324,7 +324,7 @@ fn private_pixels_stay_with_the_selected_instance_under_occlusion_and_exit() {
     let scope = CaptureScope::Private {
         display: 1,
         binding,
-        name: "freefall-fixture".into(),
+        name: "powerdive-fixture".into(),
     };
     let bounds = b.capture.display_bounds(1).unwrap();
     let plan = privacy::plan_capture(&scope, bounds, &b.capture.windows()).unwrap();
@@ -392,7 +392,7 @@ fn full_screen_capture_sends_the_primary_display() {
     }
     // Each step is logged first, so a crash in native code names its call.
     eprintln!("capture e2e: backends");
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let mut b = win::backends(None).unwrap();
     let bounds = b.capture.display_bounds(1).unwrap();
     eprintln!("capture e2e: display 1 is {bounds:?}, grabbing");
@@ -433,8 +433,8 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     }
     let monitor = win::monitor::Monitor::start().unwrap();
     // The agent's own Esc (tagged) twice: ignored.
-    esc(freefall_windows::keys::EXTRA_INFO);
-    esc(freefall_windows::keys::EXTRA_INFO);
+    esc(powerdive_windows::keys::EXTRA_INFO);
+    esc(powerdive_windows::keys::EXTRA_INFO);
     std::thread::sleep(Duration::from_millis(200));
     let mut a = InputArbiter::new();
     let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
@@ -455,13 +455,13 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     if !enabled() {
         return;
     }
-    use freefall_client_core::plan::PlannedEvent;
+    use powerdive_client_core::plan::PlannedEvent;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = fixture();
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {
-        match win::find_target("freefall-fixture") {
+        match win::find_target("powerdive-fixture") {
             Ok(t) => break t,
             Err(e) if Instant::now() > deadline => panic!("{e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -494,7 +494,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     let away = [
         PlannedEvent::MouseMove { x: 5.0, y: 5.0 },
         PlannedEvent::MouseDown {
-            button: freefall_client_core::lines::Button::Left,
+            button: powerdive_client_core::lines::Button::Left,
         },
     ];
     assert!(
@@ -506,8 +506,8 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     assert!(b.input.held().is_empty(), "nothing went down");
 }
 
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_windows::desktop::{self, Config, DriveConsent, Event, Options, Scope, Session};
+use powerdive_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use powerdive_windows::desktop::{self, Config, DriveConsent, Event, Options, Scope, Session};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -620,7 +620,7 @@ fn desktop_drive_releases_a_held_modifier_on_stop_and_brain_disconnect() {
         return;
     }
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = fixture();
     // SAFETY: read the left Shift state on the hosted runner only.
     let down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
@@ -654,7 +654,7 @@ fn desktop_drive_releases_before_confirmation_and_stops_on_focus_loss() {
         return;
     }
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = fixture();
     focus(&fx);
     let mut d = Desktop::start(&fx, Mode::Drive, false);
@@ -696,7 +696,7 @@ fn guide_hwnd() -> Option<windows::Win32::Foundation::HWND> {
     use windows::core::w;
     // SAFETY: read-only search for this test process's native guide class.
     unsafe {
-        FindWindowW(w!("Freefall.Guide.v1"), None)
+        FindWindowW(w!("Powerdive.Guide.v1"), None)
             .ok()
             .filter(|h| win::probe::pid_of(*h) == std::process::id() && IsWindowVisible(*h).as_bool())
     }
@@ -731,7 +731,7 @@ fn guide_is_click_through_excluded_from_capture_and_bound_to_one_app() {
         GWL_EXSTYLE, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
         WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
     };
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = marked_fixture(&["--green"]);
     focus(&fx);
     let target = fixture_window(&fx);
@@ -767,7 +767,7 @@ fn guide_is_click_through_excluded_from_capture_and_bound_to_one_app() {
     let scope = CaptureScope::Private {
         display: 1,
         binding,
-        name: "freefall-fixture".into(),
+        name: "powerdive-fixture".into(),
     };
     let plan = privacy::plan_capture(&scope, b.capture.display_bounds(1).unwrap(), &b.capture.windows()).unwrap();
     assert_green(&b.capture.grab(1, &plan).unwrap());
@@ -818,7 +818,7 @@ fn guide_renders_cards_ink_and_elements_and_follows_the_target() {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
     };
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = fixture();
     focus(&fx);
     let target = fixture_window(&fx);
@@ -902,14 +902,14 @@ fn guide_single_escape_clears_and_double_escape_stops_the_session() {
     if !enabled() {
         return;
     }
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = fixture();
     focus(&fx);
     let mut d = Desktop::start(&fx, Mode::Guide, true);
     let result = d.command("circle 155 139 19 @where keep");
     assert!(result.contains(r#""via":"overlay""#), "{result}");
     assert!(guide_hwnd().is_some());
-    esc(freefall_windows::keys::EXTRA_INFO);
+    esc(powerdive_windows::keys::EXTRA_INFO);
     assert!(guide_hwnd().is_some(), "agent Escape cleared the user's overlays");
     esc(0);
     let clear = d.receive(r#""kind":"cleared""#);
@@ -934,14 +934,14 @@ fn private_open_only_verifies_the_running_instance_and_never_changes_focus() {
         return;
     }
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let fx = fixture();
     let other = fixture();
     focus(&other);
     let mut d = Desktop::start(&fx, Mode::Background, false);
-    let result = d.command("open 'freefall-fixture.exe'");
+    let result = d.command("open 'powerdive-fixture.exe'");
     assert!(result.contains("app-running"), "{result}");
-    for line in ["open 'Downloads'", "open 'Notepad'", "open 'freefall-fixture.exe.exe'"] {
+    for line in ["open 'Downloads'", "open 'Notepad'", "open 'powerdive-fixture.exe.exe'"] {
         let result = d.command(line);
         assert!(result.contains("off_target_app"), "{line}: {result}");
     }
@@ -960,7 +960,7 @@ fn desktop_drive_takeover_and_target_exit_clean_up_overlays_and_holds() {
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
         VK_F15,
     };
-    win::init().unwrap();
+    let _com = win::init().unwrap();
     let down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
 
     // 1. Managed Drive with overlays + held Shift: untagged user key press triggers

@@ -1,0 +1,8 @@
+{
+  "about": "Models that passed the Powerdive benchmark (item 395). powerdive models marks them 'tested with Powerdive'. Add an id only after it passes the benchmark.",
+  "updated": "2026-12-15",
+  "models": {
+    "openrouter": [],
+    "vercel": []
+  }
+}

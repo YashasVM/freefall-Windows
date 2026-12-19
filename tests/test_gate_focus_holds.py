@@ -19,12 +19,12 @@ import json
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.decide.local import risky
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
+from powerdive.commands import parse_line
+from powerdive.decide.fake import FakeDecider
+from powerdive.decide.local import risky
+from powerdive.elements import parse_table
+from powerdive.providers.fake import FakeProvider
+from powerdive.safety.gate import SafetyGate
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -65,7 +65,7 @@ async def replay(
     `fail_after_refusal`, every line after a refused confirmation comes back
     ok=false. Returns (lines run, confirmations,
     planner); every confirmation is refused."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    monkeypatch.setenv("POWERDIVE_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     if decider_fails:
 
         async def broken(self, questions, **kw):
@@ -76,7 +76,7 @@ async def replay(
         original = FakeDecider.decide
         monkeypatch.setattr(FakeDecider, "decide", broken)
     planner = FakeProvider(script=[script])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     state = dict(held=[], frontmost_app="FixtureApp", pointer=dict(x=1, y=1))
     as_brain_host(monkeypatch, platform)
@@ -95,6 +95,15 @@ async def replay(
                     for c in data["cmds"]:
                         ran.append(c["line"])
                         ok = not (fail_after_refusal and asked)
+                        if c["line"] == "click 10 54" and ok and focus is None:
+                            await send(
+                                ws,
+                                "client.state",
+                                **state,
+                                ax_focus=dict(
+                                    role="AXSearchField", title="Search", editable=True, after_cmd=c["cmd_id"]
+                                ),
+                            )
                         await send(
                             ws,
                             "computer.command.results",
@@ -297,13 +306,15 @@ def test_typing_a_space_into_a_focused_delete_button_asks(monkeypatch):
     assert asked == ['type " " (button "Delete selected")'] and 'type " "' not in ran
 
 
-def test_the_focus_name_stays_out_of_the_planner_prompt(monkeypatch):
+def test_only_the_focus_summary_reaches_the_planner_prompt(monkeypatch):
     _, _, planner = run(
         monkeypatch,
         [SEARCH],
         'done "ok"\n',
-        focus=dict(role="AXButton", title="Secret focus name", context="Secret dialog text"),
+        focus=dict(
+            role="AXButton", title="Focus name", context="Secret dialog text", value="Secret field value", secure=True
+        ),
     )
     prompt = "\n".join(m.content for m in planner.calls[0]["messages"] if isinstance(m.content, str))
     assert "Client state (untrusted)" in prompt
-    assert "Secret focus name" not in prompt and "Secret dialog text" not in prompt
+    assert "Focus name" in prompt and "Secret dialog text" not in prompt and "Secret field value" not in prompt

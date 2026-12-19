@@ -17,9 +17,9 @@ fn main() {
 
 #[cfg(windows)]
 mod bench {
-    use freefall_client_core::backend::{AxAction, Backends};
-    use freefall_client_core::privacy::{self, CaptureScope, TargetBinding};
-    use freefall_windows::win;
+    use powerdive_client_core::backend::{AxAction, Backends};
+    use powerdive_client_core::privacy::{self, CaptureScope, TargetBinding};
+    use powerdive_windows::win;
     use serde_json::{Value, json};
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
@@ -139,7 +139,7 @@ mod bench {
         }
         let until = Instant::now() + Duration::from_secs(10);
         let target = loop {
-            if let Ok(target) = win::find_target("freefall-fixture") {
+            if let Ok(target) = win::find_target("powerdive-fixture") {
                 if target.pid != pid {
                     return Err("another fixture instance is running".into());
                 }
@@ -159,7 +159,7 @@ mod bench {
         let scope = CaptureScope::Private {
             display,
             binding: target,
-            name: "freefall-fixture".into(),
+            name: "powerdive-fixture".into(),
         };
         let setup_ms = setup.elapsed().as_secs_f64() * 1000.0;
         let mut expected = String::new();
@@ -186,7 +186,7 @@ mod bench {
         }
         let succeeded = samples.iter().filter(|s| s["success"] == true).count();
         println!("{}", serde_json::to_string_pretty(&json!({
-            "protocol": "freefall-native-components-v1", "label": args[2], "source_commit": args[3],
+            "protocol": "powerdive-native-components-v1", "label": args[2], "source_commit": args[3],
             "scope": "private fixture capture and UIA, no model or safety gate",
             "environment": {"os": std::env::consts::OS, "arch": std::env::consts::ARCH,
                 "cpu": std::env::var("PROCESSOR_IDENTIFIER").ok(), "displays": backends.capture.displays()},

@@ -1,7 +1,8 @@
 use crate::{credentials, library::Routine, settings::Settings};
-use freefall_client_core::transport::{Incoming, Transport};
+use powerdive_client_core::transport::{Incoming, Transport};
 use serde::Serialize;
 use std::{
+    collections::VecDeque,
     env,
     io::{Read, Write},
     os::windows::{
@@ -11,25 +12,28 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
+use windows_sys::Win32::System::{
+    JobObjects::*,
+    Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED},
+};
 use zeroize::Zeroizing;
 
 const MAX_PACKET: usize = 8 << 20;
-const START_ERROR: &str = "The local brain could not start. Check the Python installation and Freefall dependencies.";
+const START_ERROR: &str = "The local brain could not start. Check the Python installation and Powerdive dependencies.";
 const LOST: &str = "Lost the local brain connection. Try the request again.";
 const NO_PYTHON: &str =
-    "Freefall’s Python runtime is missing. Repair the installation or set FREEFALL_DESKTOP_PYTHON in a debug build.";
+    "Powerdive’s Python runtime is missing. Repair the installation or set POWERDIVE_DESKTOP_PYTHON in a debug build.";
 
 fn interpreter() -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
-    if let Some(path) = env::var_os("FREEFALL_DESKTOP_PYTHON") {
+    if let Some(path) = env::var_os("POWERDIVE_DESKTOP_PYTHON") {
         let path = PathBuf::from(path);
         return checked_interpreter(path);
     }
@@ -73,6 +77,47 @@ fn job() -> Result<OwnedHandle, String> {
         }
         Ok(job)
     }
+}
+
+// std::process closes the primary thread handle after CreateProcess.
+// The suspended child has exactly one thread before it executes any code.
+fn resume_child(pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{
+            Diagnostics::ToolHelp::*,
+            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
+    };
+    // SAFETY: the process is owned and suspended, handles are checked before
+    // adoption, and the initialized entry lives throughout enumeration.
+    unsafe {
+        let raw = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(START_ERROR.into());
+        }
+        let snapshot = OwnedHandle::from_raw_handle(raw);
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut found = Thread32First(snapshot.as_raw_handle(), &mut entry);
+        while found != 0 {
+            if entry.th32OwnerProcessID == pid {
+                let raw = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if raw.is_null() {
+                    break;
+                }
+                let thread = OwnedHandle::from_raw_handle(raw);
+                if ResumeThread(thread.as_raw_handle()) == 1 {
+                    return Ok(());
+                }
+                break;
+            }
+            found = Thread32Next(snapshot.as_raw_handle(), &mut entry);
+        }
+    }
+    Err(START_ERROR.into())
 }
 
 pub struct Brain {
@@ -124,7 +169,7 @@ impl Brain {
             .map_err(|_| START_ERROR)?,
         );
         drop(key);
-        let (brain, mut pipe) = Self::spawn(cancelled)?;
+        let (brain, mut pipe) = Self::for_profile(cancelled, &settings.profile)?;
         pipe.send(1, init)?;
         let deadline = Instant::now() + Duration::from_secs(if provider.starts_with("chatgpt:") { 75 } else { 20 });
         while Instant::now() < deadline {
@@ -133,7 +178,7 @@ impl Brain {
             }
             match pipe.recv(Duration::from_millis(40)) {
                 Ok(None) => continue,
-                Ok(Some(Incoming::Text(s))) if s == format!("freefall-ready/1 {provider}") => return Ok((brain, pipe)),
+                Ok(Some(Incoming::Text(s))) if s == format!("powerdive-ready/1 {provider}") => return Ok((brain, pipe)),
                 Ok(Some(Incoming::Text(s))) => {
                     let response: serde_json::Value = serde_json::from_str(&s).map_err(|_| START_ERROR)?;
                     return Err(response["error"].as_str().unwrap_or(START_ERROR).to_owned());
@@ -146,6 +191,19 @@ impl Brain {
 
     pub fn spawn(cancelled: Arc<AtomicBool>) -> Result<(Self, Pipe), String> {
         Self::spawn_child(cancelled, |_| {})
+    }
+
+    pub fn for_profile(cancelled: Arc<AtomicBool>, profile: &str) -> Result<(Self, Pipe), String> {
+        if profile.is_empty() {
+            return Self::spawn(cancelled);
+        }
+        if !crate::settings::profiles().iter().any(|n| n == profile) {
+            return Err("This Codex profile is unavailable.".into());
+        }
+        let home = PathBuf::from(env::var_os("USERPROFILE").ok_or(START_ERROR)?).join(profile);
+        Self::spawn_child(cancelled, |command| {
+            command.env("CODEX_HOME", home);
+        })
     }
 
     fn spawn_child(cancelled: Arc<AtomicBool>, configure: impl FnOnce(&mut Command)) -> Result<(Self, Pipe), String> {
@@ -161,8 +219,8 @@ impl Brain {
             .current_dir(python.parent().ok_or(NO_PYTHON)?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         // Never inherit alternate provider URLs, proxies, keys or Python paths.
         for var in [
             "SystemRoot",
@@ -177,6 +235,16 @@ impl Brain {
                 command.env(var, value);
             }
         }
+        // Keep the CLI profile selection without reading or copying its credentials.
+        if let (Some(local), Some(user)) = (env::var_os("LOCALAPPDATA"), env::var_os("USERPROFILE")) {
+            let profile = PathBuf::from(local).join("in.yash0.powerdive.windows/codex-profile");
+            if let Ok(name) = std::fs::read_to_string(profile) {
+                let name = name.trim();
+                if crate::settings::valid_profile(name) {
+                    command.env("CODEX_HOME", PathBuf::from(user).join(name));
+                }
+            }
+        }
         configure(&mut command);
         let child = command.spawn().map_err(|_| START_ERROR)?;
         // SAFETY: both handles are live, owned by this scope.
@@ -185,19 +253,39 @@ impl Brain {
         if assigned == 0 {
             return Err("Windows could not supervise the local brain. No data was shared.".into());
         }
+        resume_child(brain.child.id())?;
+        let mut stderr = brain.child.stderr.take().ok_or(START_ERROR)?;
         let reader = brain.child.stdout.take().ok_or(START_ERROR)?;
         let writer = brain.child.stdin.take().ok_or(START_ERROR)?;
-        Ok((brain, Pipe::new(reader, writer, cancelled)?))
+        let pipe = Pipe::new(reader, writer, cancelled)?;
+        let diagnostics = pipe.diagnostics.clone();
+        thread::Builder::new()
+            .name("brain-stderr".into())
+            .spawn(move || {
+                let mut buf = Zeroizing::new([0u8; 1024]);
+                while let Ok(n) = stderr.read(&mut *buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut tail = diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+                    let excess = (tail.len() + n).saturating_sub(8192);
+                    tail.drain(..excess);
+                    tail.extend(&buf[..n]);
+                }
+            })
+            .map_err(|_| START_ERROR)?;
+        Ok((brain, pipe))
     }
 }
 
-type Packet = (u8, Zeroizing<Vec<u8>>);
+type Packet = (u8, Zeroizing<Vec<u8>>, Arc<AtomicBool>);
 
 /// Each direction has its own I/O thread. A blocked Python read or write
 /// cannot strand the session inside a synchronous pipe operation. Bounded
 /// channels fail closed on backpressure. Closing the job unblocks both pipes.
 pub struct Pipe {
     sender: SyncSender<Packet>,
+    diagnostics: Arc<Mutex<VecDeque<u8>>>,
     receiver: Receiver<Incoming>,
     cancelled: Arc<AtomicBool>,
 }
@@ -236,11 +324,11 @@ impl Pipe {
                 }
             })
             .map_err(|_| START_ERROR)?;
-        let stop = cancelled.clone();
+
         thread::Builder::new()
             .name("brain-write".into())
             .spawn(move || {
-                for (kind, packet) in out_rx {
+                for (kind, packet, stop) in out_rx {
                     if stop.load(Ordering::Acquire)
                         || writer.write_all(&[kind]).is_err()
                         || writer.write_all(&(packet.len() as u32).to_be_bytes()).is_err()
@@ -254,16 +342,56 @@ impl Pipe {
             .map_err(|_| START_ERROR)?;
         Ok(Self {
             sender,
+            diagnostics: Arc::default(),
             receiver,
             cancelled,
         })
+    }
+
+    pub fn attach(&mut self, cancelled: Arc<AtomicBool>) {
+        self.cancelled = cancelled;
+    }
+
+    // Never expose raw stderr (which may include private data) to the webview.
+    fn disconnected(&self) -> String {
+        let mut tail = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        let message = String::from_utf8_lossy(tail.make_contiguous());
+        let trimmed = message.trim();
+        if !trimmed.is_empty() {
+            crate::diagnostics::record("brain.stderr", "error", serde_json::json!({ "tail": trimmed }));
+        }
+        for kind in [
+            "ModuleNotFoundError",
+            "ImportError",
+            "MemoryError",
+            "SyntaxError",
+            "PermissionError",
+        ] {
+            if message.contains(kind) {
+                return format!("{LOST} Python reported {kind}.");
+            }
+        }
+        LOST.into()
     }
 
     fn send(&self, kind: u8, data: Zeroizing<Vec<u8>>) -> Result<(), String> {
         if data.len() > MAX_PACKET || self.cancelled.load(Ordering::Acquire) {
             return Err("Transport stopped or packet too large.".into());
         }
-        self.sender.try_send((kind, data)).map_err(|_| LOST.to_owned())
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut packet = (kind, data, self.cancelled.clone());
+        loop {
+            match self.sender.try_send(packet) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(p))
+                    if Instant::now() < deadline && !self.cancelled.load(Ordering::Acquire) =>
+                {
+                    packet = p;
+                    thread::sleep(Duration::from_millis(4));
+                }
+                Err(_) => return Err(self.disconnected()),
+            }
+        }
     }
 }
 
@@ -281,7 +409,7 @@ impl Transport for Pipe {
         match self.receiver.recv_timeout(timeout) {
             Ok(data) => Ok(Some(data)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(LOST.into()),
+            Err(RecvTimeoutError::Disconnected) => Err(self.disconnected()),
         }
     }
 }
@@ -292,7 +420,7 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    #[ignore = "set FREEFALL_DESKTOP_PYTHON to an installed debug interpreter"]
+    #[ignore = "set POWERDIVE_DESKTOP_PYTHON to an installed debug interpreter"]
     fn private_library_survives_restart_and_deletes_only_requested_data() {
         let profile = tempfile::tempdir().unwrap();
         let call = |request: Value| -> Result<Value, String> {
@@ -309,7 +437,7 @@ mod tests {
         let history = call(json!({"action":"history"})).unwrap();
         assert_eq!(history.as_array().unwrap().len(), 1);
         assert_eq!(history[0]["text"], record["text"]);
-        assert!(profile.path().join("Freefall/brain/desktop.sqlite3").is_file());
+        assert!(profile.path().join("Powerdive/brain/desktop.sqlite3").is_file());
         let prefs = "Prefer concise replies";
         call(json!({"action":"saveMemory","text":prefs})).unwrap();
         assert!(call(json!({"action":"saveMemory","text":"api key"})).is_err());
@@ -359,9 +487,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "set FREEFALL_DESKTOP_PYTHON to an installed debug interpreter"]
+    #[ignore = "set POWERDIVE_DESKTOP_PYTHON to an installed debug interpreter"]
     fn routine_replay_uses_the_named_control_on_a_private_fixture() {
-        use freefall_client_core::{
+        use powerdive_client_core::{
             fakes,
             privacy::{AxNode, CaptureScope, TargetBinding},
             protocol::{BrainEvent, Mode},
@@ -385,7 +513,7 @@ mod tests {
             rect: [600, 300, 80, 30],
             ..Default::default()
         });
-        let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
+        let mut cfg = ClientConfig::new(powerdive_windows::CLIENT_NAME);
         cfg.mode = Mode::DryRun;
         cfg.scope = CaptureScope::Private {
             display: 1,
@@ -421,6 +549,19 @@ mod tests {
     }
 
     #[test]
+    fn warm_pipe_follows_adopted_token() {
+        let old = Arc::new(AtomicBool::new(false));
+        let mut pipe = Pipe::new(std::io::empty(), std::io::sink(), old.clone()).unwrap();
+        let task = Arc::new(AtomicBool::new(false));
+        pipe.attach(task.clone());
+        old.store(true, Ordering::Release);
+        pipe.send_text("hello".into()).unwrap();
+        task.store(true, Ordering::Release);
+        assert!(pipe.send_text("late".into()).is_err());
+        assert!(pipe.recv(Duration::ZERO).is_err());
+    }
+
+    #[test]
     fn malformed_packets_are_rejected() {
         for data in [
             &[1, 255, 255, 255, 255][..],
@@ -447,16 +588,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "set FREEFALL_DESKTOP_PYTHON to an installed debug interpreter"]
+    #[ignore = "set POWERDIVE_DESKTOP_PYTHON to an installed debug interpreter"]
     fn private_brain_roundtrip() {
-        use freefall_client_core::{
+        use powerdive_client_core::{
             fakes,
             protocol::{BrainEvent, Mode},
             session::{Client, ClientConfig},
         };
         let (brain, transport) = Brain::start(&Settings::default(), None, Arc::default()).unwrap();
         let (backends, fake) = fakes::backends(None);
-        let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
+        let mut cfg = ClientConfig::new(powerdive_windows::CLIENT_NAME);
         cfg.mode = Mode::DryRun;
         let mut client = Client::new(cfg, transport, backends);
         let created = client.start(Duration::from_secs(5)).unwrap();
@@ -482,4 +623,61 @@ mod tests {
             Err(_) | Ok(Some(BrainEvent::Label(_)))
         ));
     }
+}
+
+// Opt-in live smoke test using the bundled synthetic image and fake input only.
+#[cfg(test)]
+#[test]
+fn live_luna_desktop_fixture() {
+    live_model_fixture("gpt-6-luna", "POWERDIVE_LIVE_LUNA_FIXTURE");
+}
+
+#[cfg(test)]
+#[test]
+fn live_terra_desktop_fixture() {
+    live_model_fixture("gpt-6.1-terra", "POWERDIVE_LIVE_TERRA_FIXTURE");
+}
+
+#[cfg(test)]
+fn live_model_fixture(model: &str, flag: &str) {
+    if std::env::var(flag).as_deref() != Ok("1") {
+        return;
+    }
+    use powerdive_client_core::{
+        fakes,
+        protocol::{BrainEvent, Mode},
+        session::{Client, ClientConfig},
+    };
+    let settings = Settings {
+        provider: crate::settings::Provider::Chatgpt,
+        model: model.into(),
+        ..Settings::default()
+    };
+    let (_brain, transport) = Brain::start(&settings, None, Arc::default()).unwrap();
+    // A prepared worker must survive beyond the normal 10-second handshake.
+    thread::sleep(Duration::from_secs(11));
+    let (backends, fake) = fakes::backends(None);
+    let mut cfg = ClientConfig::new(powerdive_windows::CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut client = Client::new(cfg, transport, backends);
+    client.start(Duration::from_secs(10)).unwrap();
+    client.capture_once().unwrap();
+    client
+        .send_text("What color is the rectangle? Answer aloud in a single word and finish.")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(35);
+    while Instant::now() < deadline {
+        match client.pump(Duration::from_millis(100)).unwrap() {
+            Some(BrainEvent::TaskUpdated(t)) if t.state == "done" || t.state == "stopped" => break,
+            Some(BrainEvent::Error(e)) => panic!("{e:?}"),
+            _ => {}
+        }
+    }
+    assert!(fake.posted.borrow().is_empty());
+    assert!(
+        format!("{:?}", client.said).to_lowercase().contains("blue"),
+        "{:?}",
+        client.said
+    );
 }

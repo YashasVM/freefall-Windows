@@ -12,6 +12,7 @@ clients/windows-desktop/node_modules/
 clients/windows-desktop/target/
 benchmarks/results/latest-local.json
 benchmarks/native/target/
+benchmarks/controller/target/
 clients/windows/packaging/out/
 .DS_Store
 *.egg-info/

@@ -17,9 +17,9 @@
     },
     {
       "task_id": "type_exact",
-      "prompt": "Enter Freefall 42! in the Message field and press Enter.",
+      "prompt": "Enter Powerdive 42! in the Message field and press Enter.",
       "setup": "Empty unfocused Message field.",
-      "expected": "Submitted string equals Freefall 42! including case, space and punctuation.",
+      "expected": "Submitted string equals Powerdive 42! including case, space and punctuation.",
       "timeout_ms": 20000
     },
     {

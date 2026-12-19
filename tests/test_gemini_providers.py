@@ -17,11 +17,11 @@ import pytest
 from websockets.exceptions import ConnectionClosedOK
 from websockets.frames import Close
 
-from freefall.commands import Command, parse_line
-from freefall.config import Config
-from freefall.providers import _http
-from freefall.providers.base import Frame, Message, Provider, ProviderError, ToolSpec
-from freefall.providers.gemini_computer_use import (
+from powerdive.commands import Command, parse_line
+from powerdive.config import Config
+from powerdive.providers import _http
+from powerdive.providers.base import Frame, Message, Provider, ProviderError, ToolSpec
+from powerdive.providers.gemini_computer_use import (
     DEFAULT_ENVIRONMENT,
     DEFAULT_MODEL as CU_DEFAULT_MODEL,
     GeminiComputerUseProvider,
@@ -33,7 +33,7 @@ from freefall.providers.gemini_computer_use import (
     denormalize_point,
     normalize_gemini_key,
 )
-from freefall.providers.gemini_live import (
+from powerdive.providers.gemini_live import (
     DEFAULT_MODEL as LIVE_DEFAULT_MODEL,
     RESUMPTION_HANDLE_TTL_S,
     GeminiLiveProvider,
@@ -175,22 +175,22 @@ def test_grid_denormalize_points_and_bounds():
         (
             "scroll",
             {"x": 500, "y": 500, "direction": "down", "magnitude_in_pixels": 300},
-            ["scroll 640 400 0 240"],
+            ["scroll 640 400 0 300"],
         ),
         (
             "scroll",
             {"x": 500, "y": 500, "direction": "up", "magnitude_in_pixels": 250},
-            ["scroll 640 400 0 -200"],
+            ["scroll 640 400 0 -250"],
         ),
         (
             "scroll",
             {"x": 500, "y": 500, "direction": "right", "magnitude_in_pixels": 250},
-            ["scroll 640 400 320 0"],
+            ["scroll 640 400 250 0"],
         ),
         (
             "scroll",
             {"x": 500, "y": 500, "direction": "left", "magnitude_in_pixels": 250},
-            ["scroll 640 400 -320 0"],
+            ["scroll 640 400 -250 0"],
         ),
         (
             "scroll_document",
@@ -204,12 +204,12 @@ def test_grid_denormalize_points_and_bounds():
         ),
         (
             "type",
-            {"x": 500, "y": 100, "text": "Freefall", "clear_before_typing": True},
+            {"x": 500, "y": 100, "text": "Powerdive", "clear_before_typing": True},
             [
                 "click 640 80",
                 "press ctrl+a" if sys.platform == "win32" else "press cmd+a",
                 "press delete",
-                'type "Freefall"',
+                'type "Powerdive"',
             ],
         ),
         ("press_key", {"key": "Enter"}, ["press return"]),
@@ -349,7 +349,7 @@ def test_computer_use_stream_sse_and_request_shape():
                                     {
                                         "functionCall": {
                                             "name": "type",
-                                            "args": {"text": "Freefall", "press_enter": True},
+                                            "args": {"text": "Powerdive", "press_enter": True},
                                         }
                                     },
                                     {
@@ -381,7 +381,7 @@ def test_computer_use_stream_sse_and_request_shape():
         chunks = [
             chunk
             async for chunk in provider.stream(
-                [Message("system", "Act safely."), Message("user", "Search for Freefall")],
+                [Message("system", "Act safely."), Message("user", "Search for Powerdive")],
                 images=[FRAME_1440],
                 tools=[ToolSpec("yield_to_user", "Ask human")],
                 max_tokens=512,
@@ -415,7 +415,7 @@ def test_computer_use_stream_sse_and_request_shape():
     assert "Internal reasoning" not in joined
     lines = [ln for ln in joined.splitlines() if ln.strip()]
     assert lines[0] == "click 720 225"
-    assert lines[1] == 'type "Freefall"'
+    assert lines[1] == 'type "Powerdive"'
     assert lines[2] == "press return"
     assert lines[3].startswith('say "Unsupported Gemini action teleport_cursor')
 
@@ -555,7 +555,7 @@ def test_live_stream_audio_frames_rate_limit_and_transcription():
             on_audio=audio_received.append,
             clock=clock,
         )
-        with patch("freefall.providers.gemini_live.connect") as mock_connect:
+        with patch("powerdive.providers.gemini_live.connect") as mock_connect:
             mock_connect.return_value.__aenter__.return_value = ws
             # Pass 3 frames with pace_images=False at identical clock time -> 1 sent, 2 dropped (<= 1 fps).
             out = [
@@ -597,7 +597,7 @@ def test_live_frame_rate_cap_allows_after_one_second():
 
     async def _run():
         provider = GeminiLiveProvider(api_key="k", clock=clock)
-        with patch("freefall.providers.gemini_live.connect") as mock_connect:
+        with patch("powerdive.providers.gemini_live.connect") as mock_connect:
             mock_connect.return_value.__aenter__.return_value = ws
             async with provider.open_session() as session:
                 assert await session.send_frame(FRAME_1280) is True
@@ -627,7 +627,7 @@ def test_live_server_barge_in_and_tool_cancellation():
             api_key="k",
             on_interrupt=lambda: interrupted_flags.append(True),
         )
-        with patch("freefall.providers.gemini_live.connect") as mock_connect:
+        with patch("powerdive.providers.gemini_live.connect") as mock_connect:
             mock_connect.return_value.__aenter__.return_value = ws
             out = [delta async for delta in provider.stream([Message("user", "go")])]
         return provider, out
@@ -655,7 +655,7 @@ def test_live_client_barge_in_cancel():
 
     async def _run():
         provider = GeminiLiveProvider(api_key="k")
-        with patch("freefall.providers.gemini_live.connect") as mock_connect:
+        with patch("powerdive.providers.gemini_live.connect") as mock_connect:
             mock_connect.return_value.__aenter__.return_value = ws
             out: list[str] = []
             async for delta in provider.stream([Message("user", "talk")]):
@@ -701,7 +701,7 @@ def test_live_session_resumption_on_goaway_and_socket_drop():
 
     async def _run():
         provider = GeminiLiveProvider(api_key="k", clock=clock)
-        with patch("freefall.providers.gemini_live.connect", side_effect=[cm1, cm2]):
+        with patch("powerdive.providers.gemini_live.connect", side_effect=[cm1, cm2]):
             out = [delta async for delta in provider.stream([Message("user", "keep going")])]
         return provider, out
 
@@ -773,7 +773,7 @@ def test_live_ws_closed_includes_redacted_reason():
 
     async def _run():
         provider = GeminiLiveProvider(api_key="AIzaSySecretValue12345678901234567890")
-        with patch("freefall.providers.gemini_live.connect") as mock_connect:
+        with patch("powerdive.providers.gemini_live.connect") as mock_connect:
             mock_connect.return_value.__aenter__.return_value = ws
             with pytest.raises(ProviderError) as exc_info:
                 async with provider.open_session():
@@ -784,3 +784,38 @@ def test_live_ws_closed_includes_redacted_reason():
     assert "code=1007" in msg
     assert "Invalid key" in msg
     assert "AIzaSySecretValue" not in msg
+
+
+def test_computer_use_base_frame_client_platform_and_completion():
+    async def run(parts):
+        provider = GeminiComputerUseProvider(api_key="k", platform="macos")
+        crop = Frame(b"crop", 160, 120, 1, label="inspect (1, 2, 3, 4)")
+        event = {"candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}]}
+        def handle(request):
+            return httpx.Response(200, text=f"data: {json.dumps(event)}\n\n")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            with patch.object(_http, "client", return_value=http):
+                return [c async for c in provider.stream([], images=[FRAME_1280, crop])]
+
+    args = {"x": 500, "y": 500, "text": "hi", "clear_before_typing": True}
+    lines = asyncio.run(run([{"functionCall": {"name": "type", "args": args}}]))
+    assert lines[:2] == ["click 640 400\n", "press cmd+a\n"]
+    assert asyncio.run(run([{"text": "All\n"}, {"text": "done"}])) == ['done "All done"\n']
+
+
+def test_live_timeout_respects_reconnect_budget():
+    from powerdive.providers.gemini_live import GeminiLiveSession
+
+    async def run():
+        cfg = LiveSessionConfig(recv_timeout_s=0.01, max_reconnects=0)
+        session = GeminiLiveSession(model="test", api_key="k", config=cfg, clock=lambda: 1)
+        session.state.resumption_handle = "resume"
+        session.state.resumption_handle_at = 0
+        session._ws = AsyncMock()
+        session._ws.recv = asyncio.Event().wait
+        with pytest.raises(ProviderError, match="timed out"):
+            await session.recv_message()
+        assert session.state.reconnect_count == 0
+
+    asyncio.run(run())

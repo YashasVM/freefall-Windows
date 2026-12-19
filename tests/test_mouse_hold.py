@@ -1,11 +1,11 @@
 import asyncio
 
-from freefall.act.events import HeldState, plan_events, release_all
-from freefall.act.mapping import Mapping
-from freefall.commands import Command, Rejected, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.providers.gemini_computer_use import action_to_lines
-from freefall.safety.gate import SafetyGate
+from powerdive.act.events import HeldState, plan_events, release_all
+from powerdive.act.mapping import Mapping
+from powerdive.commands import Command, Rejected, parse_line
+from powerdive.decide.fake import FakeDecider
+from powerdive.providers.gemini_computer_use import action_to_lines
+from powerdive.safety.gate import SafetyGate
 
 M = Mapping(1280, 800, 0, 0, 1440, 900)
 
@@ -45,8 +45,8 @@ def test_mouse_hold_is_risk_checked():
 
 
 def test_gemini_vendors_registered(monkeypatch):
-    from freefall.config import Config
-    from freefall.providers import get_provider
+    from powerdive.config import Config
+    from powerdive.providers import get_provider
 
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     assert "gemini" in get_provider("gemini-live:gemini-4-live", Config()).name

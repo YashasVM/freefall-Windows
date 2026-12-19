@@ -1,5 +1,5 @@
 //! The wire drawing grammar. Keep the limits and canonical options in sync
-//! with freefall/draw.py. All geometry starts in the *referenced* frame.
+//! with powerdive/draw.py. All geometry starts in the *referenced* frame.
 
 use crate::lines::{int, is_quoted, unquote};
 use crate::plan::Mapping;

@@ -3,36 +3,25 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Freefall</title>
+  <title>Powerdive</title>
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./main.ts"></script>
 </head>
 <body>
   <header>
-    <div class="identity"><img src="./mark.svg" alt="" width="28" height="28">Freefall</div>
+    <div class="identity"><span class="face" aria-hidden="true"></span>Powerdive</div>
     <div id="sharing" role="status"><span></span><strong id="privacy">Sharing off</strong></div>
     <button id="library" class="quiet" aria-haspopup="dialog"><i data-lucide="book-open"></i>Library</button>
+    <button id="logs" class="quiet" aria-haspopup="dialog" title="Voice & failure logs">Logs</button>
     <button id="help" aria-label="Quick start" title="Quick start" class="icon" aria-haspopup="dialog"><i data-lucide="circle-help"></i></button>
     <button id="settings" aria-label="Settings" title="Settings" class="icon"><i data-lucide="settings-2"></i></button>
   </header>
   <main>
     <div id="alert" role="alert" hidden></div>
-    <section id="welcome" aria-labelledby="heading">
-      <div>
-        <h1 id="heading">What would you like to do?</h1>
-        <p>Try the offline sample or pick one app. You’ll review exactly what’s shared before each task.</p>
-      </div>
-      <svg class="trail" aria-hidden="true" viewBox="0 0 180 80" fill="none">
-        <path d="M3 68C44 76 89 32 72 18C50 1 21 56 75 58C102 59 121 33 143 31" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 6"/>
-        <path d="m134 13 29 9q12 4 11 18a18 18 0 0 1-35 0Z" fill="#f66c39"/>
-        <ellipse cx="153" cy="31" rx="7" ry="4" transform="rotate(-38 153 31)" fill="#fff" opacity=".5"/>
-      </svg>
-    </section>
     <section id="activity" aria-labelledby="status" hidden>
       <div class="row">
         <h2 id="status" aria-live="polite" tabindex="-1"></h2>
         <button id="clear" type="button" class="icon" aria-label="Clear last task" title="Clear last task"><i data-lucide="x"></i></button>
-        <button id="stop" type="button" class="danger" hidden><i data-lucide="square"></i>Stop</button>
       </div>
       <p id="context"></p>
       <div id="marks" class="actions" hidden>
@@ -41,7 +30,7 @@
       </div>
       <div class="transcript" tabindex="0" aria-label="Last task">
         <p id="question"></p>
-        <div id="replies" role="log" aria-label="Freefall replies"></div>
+        <div id="replies" role="log" aria-label="Powerdive replies"></div>
         <p id="error" role="alert" hidden></p>
         <p id="task-warning" role="status" hidden></p>
       </div>
@@ -53,59 +42,86 @@
     </section>
     <form id="request">
       <fieldset id="compose" disabled>
-        <div class="row section">
-          <label for="target">Share with Freefall</label>
-          <div class="actions">
-            <button id="open-local" type="button" class="quiet" aria-haspopup="dialog">Open app or folder</button>
-            <button id="refresh" type="button" class="quiet"><i data-lucide="refresh-cw"></i>Refresh apps</button>
+        <details id="advanced">
+          <summary id="scope-label">Work in a window</summary>
+          <div class="row section">
+            <label for="target">Share with Powerdive</label>
+            <div class="actions">
+              <button id="open-local" type="button" class="quiet" aria-haspopup="dialog">Open app or folder</button>
+              <button id="refresh" type="button" class="quiet"><i data-lucide="refresh-cw"></i>Refresh apps</button>
+            </div>
           </div>
-        </div>
-        <div class="select">
-          <i data-lucide="app-window"></i>
-          <select id="target" aria-describedby="scope-note"><option value="demo">Sample workspace</option></select>
-        </div>
-        <p id="scope-note" class="hint"></p>
-        <p id="launch-status" role="status" class="hint" hidden></p>
-        <fieldset class="modes">
-          <legend>How should Freefall help?</legend>
-          <label><input type="radio" name="mode" value="dry-run" checked><span><i data-lucide="scan-eye"></i>Dry run</span><small>Preview only</small></label>
-          <label><input type="radio" name="mode" value="guide"><span><i data-lucide="signpost"></i>Guide</span><small>Explain each step</small></label>
-          <label><input type="radio" name="mode" value="background"><span><i data-lucide="layers"></i>Background</span><small>Act in this app</small></label>
-          <label><input type="radio" name="mode" value="drive"><span><i data-lucide="mouse-pointer-2"></i>Drive</span><small>Use my controls</small></label>
-        </fieldset>
-        <div class="row section">
-          <label for="text">Your request</label>
-          <button type="button" class="quiet" id="provider" title="Change provider in Settings"></button>
-        </div>
+          <div class="select">
+            <i data-lucide="app-window"></i>
+            <select id="target" aria-describedby="scope-note"><option value="">Quick Commands</option></select>
+          </div>
+          <label id="display-picker" hidden>Desktop for AI tasks
+            <select id="desktop-display"><option value="1">Primary desktop</option></select>
+          </label>
+          <details id="input-scope">
+            <summary>Limit typed AI tasks to selected apps</summary>
+            <p class="hint">Select direct input targets with Ctrl+click. Leave empty for desktop access. Screenshots still cover the selected display. A refresh clears this list.</p>
+            <select id="allowed-apps" multiple size="4" aria-label="Allowed input targets"></select>
+          </details>
+          <p id="scope-note" class="hint"></p>
+          <fieldset class="modes" id="modes">
+            <legend>How should Powerdive help?</legend>
+            <label><input type="radio" name="mode" value="dry-run" checked><span><i data-lucide="scan-eye"></i>Dry run</span><small>Preview only</small></label>
+            <label><input type="radio" name="mode" value="guide"><span><i data-lucide="signpost"></i>Guide</span><small>Explain each step</small></label>
+            <label><input type="radio" name="mode" value="background"><span><i data-lucide="layers"></i>Background</span><small>Act in this app</small></label>
+            <label><input type="radio" name="mode" value="drive"><span><i data-lucide="mouse-pointer-2"></i>Drive</span><small>Use my controls</small></label>
+          </fieldset>
+
+        </details>
         <div class="editor">
-          <textarea id="text" rows="3" maxlength="4000" placeholder="Describe a task…" aria-describedby="shortcut"></textarea>
+          <textarea id="text" rows="1" aria-label="Type a command" maxlength="4000" placeholder="Describe a task…" aria-describedby="shortcut"></textarea>
           <div class="row">
-            <button id="voice" type="button" class="icon" title="Dictate a request locally" aria-label="Dictate a request locally"><i data-lucide="mic"></i></button>
-            <button id="example" type="button" class="quiet">Use example</button>
+            <button id="voice" type="button" class="icon" title="Dictate a request" aria-label="Dictate a request"><i data-lucide="mic"></i></button>
+            <button id="example" type="button" class="quiet">Example</button>
             <span id="shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
-            <button class="primary" id="submit" type="submit">Review task<i data-lucide="arrow-right"></i></button>
+            <button class="primary" id="submit" type="submit"><span id="submit-label">Review task</span><i data-lucide="arrow-right"></i></button>
           </div>
         </div>
+        <p id="launch-status" role="status" class="hint" hidden></p>
       </fieldset>
+      <section id="live-bar" aria-label="Voice control">
+        <button type="button" id="live-toggle" title="Hands-free listening" disabled>
+          <span id="live-label">Start listening</span>
+          <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        </button>
+        <span id="live-status" role="status">Select the waveform to talk, or type a task</span>
+      </section>
+      <button type="button" class="quiet" id="provider" title="Change model or account"></button>
+      <button id="stop" type="button" class="danger" hidden><i data-lucide="square"></i>Stop</button>
     </form>
-    <footer><i data-lucide="shield-check"></i><span>Stop from the tray or press Esc twice. Closing this window stops sharing.</span></footer>
+    <footer><i data-lucide="shield-check"></i><span>Press Esc twice to stop or use the tray menu.</span></footer>
   </main>
+  <dialog id="live-consent" aria-labelledby="live-title">
+    <h2 id="live-title">Start hands-free desktop?</h2>
+    <p>Powerdive will hide in the tray and listen until you stop it. <span id="live-audio">Speech is recognized on this PC.</span> Anyone within earshot can trigger commands.</p>
+    <p id="live-remote">Window controls, navigation and visible links run locally when recognized. Ask “show me where” for guidance in the active app. For desktop tasks, <strong id="live-provider"></strong> receives your words, visible foreground accessibility text and screenshots of <strong id="live-display">the primary display</strong>, including private windows. Powerdive can click, type and switch apps automatically. The model may receive another screenshot to verify the result. Flagged actions pause for review by default.</p>
+    <p id="live-local" hidden>Window controls, scrolling and visible links work locally. Choose a vision model for other tasks. No screenshots are shared.</p>
+    <p>Speak normally and pause. Say “stop” to interrupt or “stop listening” to end the session. Stop from the tray or press Ctrl+Shift+Space if push-to-talk is enabled. Replies appear on screen. Read aloud is optional in Voice.</p>
+    <label id="automatic-option"><input type="checkbox" id="automatic">Run unattended until a flagged action needs review, then stop</label>
+    <label><input id="remember-live" type="checkbox">Remember these choices on this PC</label>
+    <div class="buttons"><button id="live-cancel" autofocus>Cancel</button><button class="primary" id="live-start">Listen and control desktop</button></div>
+  </dialog>
   <dialog id="launcher" aria-labelledby="launch-title">
     <h2 id="launch-title">Open an app or folder</h2>
     <p>Windows will open your selection. Sharing stays off until you choose an app and approve a task.</p>
     <label for="launch-choice" class="section">Open on this PC</label>
     <select id="launch-choice">
-      <optgroup label="Apps"><option>Notepad</option><option>Calculator</option><option>File Explorer</option></optgroup>
-      <optgroup label="Folders"><option>Downloads</option><option>Documents</option><option>Pictures</option><option>Desktop</option></optgroup>
+      <optgroup label="Apps"><option>OBS Studio</option><option>T3 Code</option><option>Zen Browser</option><option>Notepad</option><option>Calculator</option><option>File Explorer</option></optgroup>
+      <optgroup label="Folders"><option>Recycle Bin</option><option>This PC</option><option>Music</option><option>Videos</option><option>Downloads</option><option>Documents</option><option>Pictures</option><option>Desktop</option></optgroup>
     </select>
     <p id="launch-error" role="alert" hidden></p>
     <div class="buttons"><button id="launch-cancel" autofocus>Cancel</button><button id="launch" class="primary">Open</button></div>
   </dialog>
   <dialog id="intro" aria-labelledby="intro-title">
-    <h2 id="intro-title">Get started with Freefall</h2>
+    <h2 id="intro-title">Get started with Powerdive</h2>
     <ol class="steps">
-      <li><strong>Try the offline sample.</strong> Select the sample workspace and review a scripted dry run. Freefall won’t capture your windows or send input.</li>
-      <li><strong>Choose a planner.</strong> In Settings, use a local vision model or an online provider. Online providers may receive your request, app screenshots and accessibility text.</li>
+      <li><strong>Start locally.</strong> Type “open OBS” or “scroll down”. For continuous voice control, select the waveform. The microphone button records one request.</li>
+      <li><strong>Choose a planner.</strong> In Settings, choose ChatGPT, select a Codex profile and check usage before choosing Luna or Terra. Local models are also available. Online providers may receive your request, app screenshots and accessibility text.</li>
       <li><strong>Pick one app.</strong> Refresh apps if needed. Dry run previews actions. Guide shows instructions. Background can act in that app. Drive uses your mouse and keyboard with separate permission.</li>
       <li><strong>Stay in control.</strong> Check the review before every task. Stop from the tray, close this window or press Esc twice. Elevated apps can block the shortcut.</li>
     </ol>
@@ -118,7 +134,7 @@
     <blockquote id="review-text" tabindex="0"></blockquote>
     <ol id="review-steps" class="steps" hidden></ol>
     <p id="disclosure"></p>
-    <label class="aside" id="drive-box" hidden><input id="drive-consent" type="checkbox">I allow Freefall to use my pointer and keyboard in this app for this task only.</label>
+    <label class="aside" id="drive-box" hidden><input id="drive-consent" type="checkbox">I allow Powerdive to use my pointer and keyboard within the reviewed scope for this task only.</label>
     <p id="stop-note" class="hint">Sharing ends with this task. Use Stop or press Esc twice. Elevated apps may block the shortcut.</p>
     <div class="buttons"><button id="cancel" autofocus>Cancel</button><button class="primary" id="start">Share and start</button></div>
   </dialog>
@@ -127,11 +143,11 @@
       <h2 id="voice-title">Voice</h2>
       <button type="button" class="icon" id="voice-close" aria-label="Close dictation"><i data-lucide="x"></i></button>
     </div>
-    <p id="voice-notice">Audio stays on this PC. Record for up to 30 seconds, then edit the transcript before sharing it. Losing focus cancels recording.</p>
+    <p id="voice-notice">In Quick Commands, spoken open and close requests run immediately. Other speech becomes an editable draft. Losing focus cancels recording.</p>
     <fieldset id="voice-choices">
       <label for="microphone">Microphone</label>
       <select id="microphone"></select>
-      <label for="speech-model">On-device speech model</label>
+      <label for="speech-model">Speech recognition</label>
       <select id="speech-model"></select>
       <p id="model-status" class="hint"></p>
       <div class="row">
@@ -172,7 +188,19 @@
         <optgroup label="Online providers"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option><option value="vercel">Vercel AI Gateway</option></optgroup>
       </select>
       <p id="vendor-info" class="hint"></p>
-      <button type="button" class="quiet" id="check-plan" hidden>Check Codex sign-in</button>
+      <section id="plan" hidden>
+        <label for="profile">Codex profile</label>
+        <select id="profile"><option value="">Powerdive default</option></select>
+        <div class="plan-actions">
+          <button type="button" id="login">Sign in with ChatGPT</button>
+          <button type="button" class="quiet" id="check-plan">Refresh usage</button>
+        </div>
+        <div id="usage" role="status"></div>
+        <div class="plan-actions" id="presets">
+          <button type="button" data-model="gpt-6-luna">Luna · Fast</button>
+          <button type="button" data-model="gpt-6.1-terra">Terra · Standard</button>
+        </div>
+      </section>
       <div id="model-box">
         <label for="model">Vision model ID</label>
         <input id="model" type="text" list="model-list" spellcheck="false" maxlength="160" placeholder="Enter the model ID from your provider">
@@ -193,11 +221,20 @@
         <label><input type="checkbox" id="memory-on">Share saved preferences from Memory</label>
         <label><input type="checkbox" id="notes-on">Share notes for the selected app</label>
         <p class="hint">Shared context goes to your chosen planner. The sample runs without saved context. Avoid saving secrets.</p>
+        <button type="button" id="training-open">Local training recorder</button>
       </fieldset>
       <fieldset class="privacy-fields">
-        <legend>On screen</legend>
+        <legend>Assistant</legend>
+        <label for="pace">Cursor speed</label>
+        <select id="pace"><option value="0">Balanced</option><option value="1">Fast</option><option value="2">Deliberate</option></select>
+        <label for="launcher-key">Show or hide Powerdive</label>
+        <select id="launcher-key"><option value="0">Ctrl + Alt + Space</option><option value="1">Ctrl + Alt + F</option><option value="2">Off</option></select>
+        <label for="instructions">Custom instructions</label>
+        <textarea id="instructions" rows="2" maxlength="800" placeholder="Use Zen for browsing"></textarea>
+        <p class="hint">Stored on this PC and shared with the selected planner. Leave out secrets.</p>
         <label><input type="checkbox" id="companion">Show the companion during app tasks</label>
       </fieldset>
+      <button type="button" id="forget-live" hidden>Forget hands-free permissions</button>
       <p role="alert" id="settings-error" hidden></p>
       <div class="buttons"><button type="button" id="back">Cancel</button><button class="primary" id="save" type="submit">Save settings</button></div>
     </form>
@@ -245,6 +282,41 @@
       <p id="routine-error" role="alert" hidden></p>
       <div class="buttons"><button id="routine-cancel" type="button">Cancel</button><button id="routine-submit" class="primary">Save routine</button></div>
     </form>
+  </dialog>
+  <dialog id="training" aria-labelledby="training-heading">
+    <h2 id="training-heading">Local training recorder</h2>
+    <label><input type="checkbox" id="training-on" disabled>Record voice turns on this PC</label>
+    <p class="hint">Saves redacted transcripts, interpretations and reported action outcomes. Audio and screenshots are excluded. Dictation is saved for transcription only. Some sensitive words can still appear in transcripts.</p>
+    <p class="hint">Recent history rotates within 256 KiB. View or export the latest 100 turns. If Drive backup is configured, recorded turns also queue for upload. Clearing recent history does not delete queued or backed-up data.</p>
+    <p id="training-status" role="status"></p>
+    <div class="buttons">
+      <button type="button" id="training-refresh">Refresh</button>
+      <button type="button" id="training-export" disabled>Export JSON</button>
+      <button type="button" id="training-clear" disabled>Clear history</button>
+    </div>
+    <ol id="training-rows"></ol>
+    <form method="dialog" class="buttons"><button>Close</button></form>
+  </dialog>
+  <dialog id="diagnostics" aria-labelledby="diag-heading">
+    <div class="row">
+      <h2 id="diag-heading">Diagnostics &amp; Voice Logs</h2>
+      <button id="diag-close" type="button" class="icon" aria-label="Close"><i data-lucide="x"></i></button>
+    </div>
+    <p class="hint">New voice clips and transcripts are saved only when Powerdive starts with POWERDIVE_VOICE_DIAGNOSTICS=1. Clear removes earlier logs.</p>
+    <p id="diag-paths" class="hint"></p>
+    <div class="actions">
+      <button id="diag-open" type="button" class="quiet">Open folder</button>
+      <button id="diag-export" type="button" class="quiet">Export report</button>
+      <button id="diag-refresh" type="button" class="quiet">Refresh</button>
+      <button id="diag-clear" type="button" class="quiet">Clear</button>
+    </div>
+    <nav class="tabs" id="diag-tabs" aria-label="Log filter">
+      <button type="button" data-diag-tab="failures" aria-pressed="true">Failures</button>
+      <button type="button" data-diag-tab="voice" aria-pressed="false">Voice clips</button>
+      <button type="button" data-diag-tab="all" aria-pressed="false">All events</button>
+    </nav>
+    <p id="diag-status" role="status" class="hint"></p>
+    <div id="diag-items"></div>
   </dialog>
   <dialog id="remove" aria-labelledby="remove-heading" aria-describedby="remove-detail">
     <h2 id="remove-heading">Delete saved data?</h2>

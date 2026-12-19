@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the client and the bundled brain.
+  Build the Powerdive MSI for Windows x64: the client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  1. cargo build --locked --release of powerdive-windows.
   2. A standalone CPython (python-build-standalone "install_only" archive for
      x86_64-pc-windows-msvc), checked against the SHA-256 you pass.
   3. The brain installed into it from this checkout with its exactly pinned
      dependencies, wheels only (pip --only-binary=:all:).
-  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
+  4. WiX Toolset 5 (pinned) builds out\Powerdive-<version>-x64.msi.
 
   It builds a file. It does not sign, upload or publish anything.
   Not run on a real machine yet (see ..\README.md).
@@ -47,13 +47,13 @@ Write-Host "1/4 client (release)"
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
-  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  $env:RUSTFLAGS = "--remap-path-prefix=$Root=powerdive --remap-path-prefix=$CargoHome=cargo"
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p powerdive-windows --bin powerdive-windows
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\powerdive-windows.exe") -Destination (Join-Path $Stage "bin")
 
 if ($IncludeDesktop) {
   Write-Host 'Desktop UI and native host (release)'
@@ -66,11 +66,11 @@ if ($IncludeDesktop) {
     if ($LASTEXITCODE -ne 0) { throw 'desktop frontend build failed' }
     $PreviousRustFlags = $env:RUSTFLAGS
     try {
-      $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
+      $env:RUSTFLAGS = "--remap-path-prefix=$Root=powerdive --remap-path-prefix=$CargoHome=cargo"
       cargo build --release --locked
       if ($LASTEXITCODE -ne 0) { throw 'desktop cargo build failed' }
     } finally { $env:RUSTFLAGS = $PreviousRustFlags }
-    Copy-Item -LiteralPath (Join-Path $Desktop 'target\release\freefall-desktop.exe') -Destination $Stage
+    Copy-Item -LiteralPath (Join-Path $Desktop 'target\release\powerdive-desktop.exe') -Destination $Stage
   } finally { Pop-Location }
 }
 
@@ -99,7 +99,7 @@ if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
 # Strip this machine's paths, as the macOS DMG build does:
 # - direct_url.json records the checkout this was installed from (file:///...);
 # - console-script launchers in Scripts\ embed the build-time python.exe path
-#   (the brain runs as `python.exe -m freefall.cli`, pip as `python -m pip`);
+#   (the brain runs as `python.exe -m powerdive.cli`, pip as `python -m pip`);
 # - byte-code is compiled once here with the stage folder stripped (-s) and a
 #   neutral prefix (-p), and unchecked-hash so it stays valid wherever it lands.
 #   -B and -f, as the macOS DMG build does: -I ignores PYTHONDONTWRITEBYTECODE,
@@ -111,7 +111,7 @@ if (Test-Path -LiteralPath $Scripts) { Remove-Item -LiteralPath $Scripts -Recurs
 Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 & $Python -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
-& $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
+& $Python -I -B -c "import powerdive, sys; print('brain', powerdive.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 $SitePackages = Join-Path $PyDir "Lib\site-packages"
 if (-not (Test-Path -LiteralPath (Join-Path $SitePackages "pywin32.pth")) -or
@@ -126,7 +126,7 @@ if ($IncludeLocalSpeech) {
   & $Python -I -B -c "import sounddevice, onnxruntime, onnx_asr; print('Local speech runtime OK')"
   if ($LASTEXITCODE -ne 0) { throw 'the bundled local speech runtime does not import' }
 }
-Copy-Item -LiteralPath (Join-Path $Here "freefall-brain.cmd") -Destination $Stage
+Copy-Item -LiteralPath (Join-Path $Here "powerdive-brain.cmd") -Destination $Stage
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 
 # Nothing in the package may name the checkout or the stage folder: fail the
@@ -140,11 +140,11 @@ Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stag
 $Needles = @($Root, $Stage) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
 $CargoNeedles = @($CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
 $Own = @(Get-ChildItem -LiteralPath (Join-Path $Stage "bin") -Recurse -File) +
-  @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
+  @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "powerdive" -or $_.Name -like "powerdive-*.dist-info" } |
     Get-ChildItem -Recurse -File) +
-  @(Get-Item -LiteralPath (Join-Path $Stage "freefall-brain.cmd"))
+  @(Get-Item -LiteralPath (Join-Path $Stage "powerdive-brain.cmd"))
 if ($IncludeDesktop) {
-  $Own += @(Get-Item -LiteralPath (Join-Path $Stage "freefall-desktop.exe"))
+  $Own += @(Get-Item -LiteralPath (Join-Path $Stage "powerdive-desktop.exe"))
 }
 if ($Own.Count -lt 3) { throw "the files to check for the cargo home were not found" }
 $Hits = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Select-String -SimpleMatch -Pattern $Needles -List) +
@@ -162,9 +162,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
   dotnet tool install --tool-path $Tools wix --version $WixVersion
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
-$Msi = Join-Path $Out "Freefall-Windows-$Version-x64.msi"
+$Msi = Join-Path $Out "Powerdive-$Version-x64.msi"
 $DesktopFlag = if ($IncludeDesktop) { '1' } else { '0' }
-& (Join-Path $Tools "wix.exe") build (Join-Path $Here "Freefall.wxs") -arch x64 -d "Version=$Version" -d "StageDir=$Stage" -d "Desktop=$DesktopFlag" -o $Msi
+& (Join-Path $Tools "wix.exe") build (Join-Path $Here "Powerdive.wxs") -arch x64 -d "Version=$Version" -d "StageDir=$Stage" -d "Desktop=$DesktopFlag" -o $Msi
 if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 
 $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Msi).Hash

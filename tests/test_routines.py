@@ -6,11 +6,11 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import HEADER, Session
-from freefall.telemetry import read_run
+from powerdive.config import Config
+from powerdive.decide.fake import FakeDecider
+from powerdive.providers.fake import FakeProvider
+from powerdive.server.session import HEADER, Session
+from powerdive.telemetry import read_run
 from test_protocol_spec import client_says, envelope, errors, jpeg
 from test_routine_steps import BUTTON, FIELD, SEND, search, table
 
@@ -89,12 +89,12 @@ async def app(tmp_path, monkeypatch, *, mode="dry-run", enabled=True):
     def unexpected(*args):
         pytest.fail("a clean replay must not construct a planner")
 
-    monkeypatch.setattr("freefall.server.session.get_provider", unexpected)
-    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"step_done": 1.0}))
+    monkeypatch.setattr("powerdive.server.session.get_provider", unexpected)
+    monkeypatch.setattr("powerdive.server.session.get_decider", lambda *_: FakeDecider({"step_done": 1.0}))
     client = App(tmp_path)
     try:
         await client.session.create(
-            dict(mode=mode, modes=[mode], target_app="FixtureApp", capabilities=["routines"] if enabled else [])
+            dict(mode=mode, modes=[mode], drive_consent=mode == "drive", target_app="FixtureApp", capabilities=["routines"] if enabled else [])
         )
         client.frame(FIELD, BUTTON, SEND)
         yield client
@@ -108,7 +108,7 @@ def test_save_then_replay_uses_the_current_elements_and_zero_planner_requests(tm
     async def run():
         async with app(tmp_path, monkeypatch) as first:
             planner = FakeProvider(script=['type #1 "Jev"\npress #2\ndone "searched"\n'])
-            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
             done = await first.ask("search for Jev")
             assert len(planner.calls) == 1
             assert any(e["type"] == "turn" for e in read_run(first.session.telemetry.path))
@@ -137,7 +137,7 @@ def test_changed_label_hands_only_the_remaining_work_to_normal_planning(tmp_path
     async def run():
         async with app(tmp_path, monkeypatch) as client:
             planner = FakeProvider(script=['press #5\ndone "found"\n'])
-            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
             await client.register()
             client.after = lambda app: app.frame(dict(BUTTON, n=5, title="Find"))
             done = await client.ask()
@@ -235,7 +235,7 @@ def test_no_implicit_access_by_history_or_mcp_and_no_cross_session_catalog(tmp_p
         async with app(tmp_path, monkeypatch) as client:
             await client.register()
             planner = FakeProvider(script=['done "ordinary task"'])
-            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
             assert "routine" not in await client.ask(replay=True)
             await client.session.call("run_task", text="run weekly report", user=True)
             await client.session.job
@@ -287,7 +287,7 @@ def test_stale_refusal_uses_the_new_frame_and_replans_instead_of_skipping(tmp_pa
     async def run():
         async with app(tmp_path, monkeypatch) as client:
             planner = FakeProvider(script=['done "checked the current screen"'])
-            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
             await client.register()
             client.reply = {"ok": False, "error": "stale_target"}
             client.after = lambda app: app.frame(dict(BUTTON, n=5, title="Replacement"))
@@ -307,7 +307,8 @@ def test_privacy_stop_does_not_dispatch_or_replan(tmp_path, monkeypatch):
 
             await client.register()
             client.session.frame_guard = SimpleNamespace(tripped=True)
-            assert (await client.ask())["state"] == "stopped"
+            with pytest.raises(ValueError, match="frame guard tripped"):
+                await client.ask()
             assert not client.commands
 
     asyncio.run(run())
@@ -317,7 +318,7 @@ def test_blocked_or_sensitive_tasks_do_not_offer_save(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
             planner = FakeProvider(script=['press #3\ndone "sent"', 'type #1 "Jev"\ndone "entered"'])
-            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
             client.approve = False
             failed = await client.ask("Send this")
             assert failed["state"] == "stopped" and "routine" not in failed
@@ -377,11 +378,44 @@ def test_coordinate_gestures_record_the_element_without_repeating_pixels(tmp_pat
     async def run():
         async with app(tmp_path, monkeypatch) as client:
             planner = FakeProvider(script=['click 95 13\nrightclick 95 14\ndone "finished"'])
-            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
             done = await client.ask("Inspect the search menu")
             assert done["routine"]["steps"] == [
                 dict(action="press", role="AXButton", label="Search"),
                 dict(action="plan", role="AXButton", label="Search"),
             ]
+
+    asyncio.run(run())
+
+
+def test_offline_replay_never_requires_planner_key(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            await client.register()
+            client.session.cfg.provider = "openai:offline"
+            monkeypatch.setattr(client.session, "require_key", lambda *_: pytest.fail("unexpected planner key check"))
+            client.after = lambda app: app.frame(BUTTON)
+            assert (await client.ask())["state"] == "done"
+            assert client.lines == ['type #1 "Jev"', "press #2"]
+
+    asyncio.run(run())
+
+
+def test_windows_routine_final_ack_is_not_proof(tmp_path, monkeypatch):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "windows")
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="drive") as client:
+            client.session.platform = "windows"
+            client.session.cfg.provider = "openai:offline"
+            plan = search().candidate("done").payload()
+            plan["steps"] = plan["steps"][-1:]
+            await client.register(plan)
+            done = await client.ask()
+            assert done["state"] == "stopped"
+            assert client.data("error")[-1]["code"] == "unverified"
+            assert client.lines == ["press #2"]
 
     asyncio.run(run())

@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-  Verify a built Freefall Windows MSI without elevating or modifying Program Files.
+  Verify a built Powerdive MSI without elevating or modifying Program Files.
 
 .DESCRIPTION
   1. Queries the MSI Property, LaunchCondition and Shortcut tables via Windows Installer COM.
   2. Performs a non-elevated administrative extraction (msiexec /a) into a temporary directory.
-  3. Verifies install-root layout (bin\freefall-windows.exe, optional freefall-desktop.exe
-     beside brain\python\python.exe, freefall-brain.cmd, LICENSE.txt).
+  3. Verifies install-root layout (bin\powerdive-windows.exe, optional powerdive-desktop.exe
+     beside brain\python\python.exe, powerdive-brain.cmd, LICENSE.txt).
   4. Unless -MetadataOnly is set, executes the extracted bundled Python in both isolated (-I -B)
-     and standard (-B) modes to prove freefall and pywin32 ACL modules load after relocation,
-     plus checks freefall-windows.exe --help.
+     and standard (-B) modes to prove powerdive and pywin32 ACL modules load after relocation,
+     plus checks powerdive-windows.exe --help.
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $MsiPath,
@@ -60,11 +60,11 @@ foreach ($name in 'ProductName', 'Manufacturer', 'UpgradeCode', 'ProductVersion'
   $props[$name] = if ($vals.Count -gt 0) { $vals[0] } else { '' }
 }
 
-if ($props['ProductName'] -ne 'Freefall Windows') { throw "unexpected ProductName: $($props['ProductName'])" }
-if ($props['Manufacturer'] -ne 'Freefall Windows contributors') { throw "unexpected Manufacturer: $($props['Manufacturer'])" }
+if ($props['ProductName'] -ne 'Powerdive') { throw "unexpected ProductName: $($props['ProductName'])" }
+if ($props['Manufacturer'] -ne 'Powerdive contributors') { throw "unexpected Manufacturer: $($props['Manufacturer'])" }
 if ($props['UpgradeCode'] -ne '{8A8B4EC6-F11C-4E5F-AE24-C7249787A897}') { throw "unexpected UpgradeCode: $($props['UpgradeCode'])" }
-if ($props['UpgradeCode'] -eq '{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}') { throw 'UpgradeCode matches upstream Freefall' }
-if ($props['ARPURLINFOABOUT'] -ne 'https://github.com/YashasVM/freefall-Windows') { throw "unexpected ARPURLINFOABOUT: $($props['ARPURLINFOABOUT'])" }
+if ($props['UpgradeCode'] -eq '{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}') { throw 'UpgradeCode matches upstream Powerdive' }
+if ($props['ARPURLINFOABOUT'] -ne 'https://github.com/YashasVM/powerdive') { throw "unexpected ARPURLINFOABOUT: $($props['ARPURLINFOABOUT'])" }
 if ($ExpectedVersion -and $props['ProductVersion'] -ne $ExpectedVersion) {
   throw "unexpected ProductVersion: $($props['ProductVersion']), expected $ExpectedVersion"
 }
@@ -75,8 +75,8 @@ if ($ExpectDesktop) {
     throw "missing WebView2 LaunchCondition (found: $($conditions -join '; '))"
   }
   $shortcuts = @(Query-MsiStrings $db 'SELECT Shortcut FROM Shortcut')
-  if ($shortcuts -notcontains 'FreefallDesktopShortcut') {
-    throw "missing FreefallDesktopShortcut (found: $($shortcuts -join ', '))"
+  if ($shortcuts -notcontains 'PowerdiveDesktopShortcut') {
+    throw "missing PowerdiveDesktopShortcut (found: $($shortcuts -join ', '))"
   }
 }
 
@@ -99,43 +99,43 @@ try {
     throw "msiexec /a failed (exit $($proc.ExitCode)); see $extractLog"
   }
 
-  $cliExe = Get-ChildItem -LiteralPath $extractRoot -Recurse -Filter 'freefall-windows.exe' -File | Select-Object -First 1
-  if (-not $cliExe) { throw 'extracted MSI missing bin\freefall-windows.exe' }
+  $cliExe = Get-ChildItem -LiteralPath $extractRoot -Recurse -Filter 'powerdive-windows.exe' -File | Select-Object -First 1
+  if (-not $cliExe) { throw 'extracted MSI missing bin\powerdive-windows.exe' }
   $binDir = $cliExe.Directory
-  if ($binDir.Name -ne 'bin') { throw "expected freefall-windows.exe in bin\, found $($binDir.FullName)" }
+  if ($binDir.Name -ne 'bin') { throw "expected powerdive-windows.exe in bin\, found $($binDir.FullName)" }
   $installRoot = $binDir.Parent.FullName
 
   if ($ExpectDesktop) {
-    $desktopExe = Join-Path $installRoot 'freefall-desktop.exe'
+    $desktopExe = Join-Path $installRoot 'powerdive-desktop.exe'
     if (-not (Test-Path -LiteralPath $desktopExe)) {
-      throw "extracted MSI missing freefall-desktop.exe at install root ($installRoot)"
+      throw "extracted MSI missing powerdive-desktop.exe at install root ($installRoot)"
     }
   }
 
   if (-not $MetadataOnly) {
-    foreach ($rel in 'freefall-brain.cmd', 'LICENSE.txt', 'brain\python\python.exe') {
+    foreach ($rel in 'powerdive-brain.cmd', 'LICENSE.txt', 'brain\python\python.exe') {
       $full = Join-Path $installRoot $rel
       if (-not (Test-Path -LiteralPath $full)) { throw "extracted MSI missing $rel" }
     }
     $py = Join-Path $installRoot 'brain\python\python.exe'
-    & $py -I -B -c "import freefall, win32security, win32api, ntsecuritycon, win32file, pywintypes; print('MSI Python isolated OK')"
+    & $py -I -B -c "import powerdive, win32security, win32api, ntsecuritycon, win32file, pywintypes; print('MSI Python isolated OK')"
     if ($LASTEXITCODE -ne 0) { throw 'extracted MSI Python failed isolated import check' }
-    & $py -B -c "import freefall, win32security, win32api, ntsecuritycon, win32file, pywintypes; print('MSI Python OK')"
+    & $py -B -c "import powerdive, win32security, win32api, ntsecuritycon, win32file, pywintypes; print('MSI Python OK')"
     if ($LASTEXITCODE -ne 0) { throw 'extracted MSI Python failed import check' }
-    & $py -B -m freefall.cli --help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'extracted MSI freefall.cli --help failed' }
+    & $py -B -m powerdive.cli --help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'extracted MSI powerdive.cli --help failed' }
     if ($ExpectLocalSpeech) {
       & $py -I -B -c "import sounddevice, onnxruntime, onnx_asr; print('MSI local speech OK')"
       if ($LASTEXITCODE -ne 0) { throw 'extracted MSI local speech import failed' }
     }
     $usage = (& $cliExe.FullName --help 2>&1 | Out-String)
     if (($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 2) -or ($usage -notmatch 'usage:')) {
-      throw "extracted MSI freefall-windows.exe --help failed (exit $LASTEXITCODE): $usage"
+      throw "extracted MSI powerdive-windows.exe --help failed (exit $LASTEXITCODE): $usage"
     }
     # Run an offline end-to-end check between the extracted bundled brain and extracted CLI.
     $brainLog = Join-Path $extractRoot 'brain.log'
     $brainErr = Join-Path $extractRoot 'brain.err'
-    $brainProc = Start-Process -FilePath $py -ArgumentList @('-B', '-m', 'freefall.cli', 'serve', '--host', '127.0.0.1', '--port', '0', '--provider', 'fake:demo', '--decider', 'local') -NoNewWindow -PassThru -RedirectStandardOutput $brainLog -RedirectStandardError $brainErr
+    $brainProc = Start-Process -FilePath $py -ArgumentList @('-B', '-m', 'powerdive.cli', 'serve', '--host', '127.0.0.1', '--port', '0', '--provider', 'fake:demo', '--decider', 'local') -NoNewWindow -PassThru -RedirectStandardOutput $brainLog -RedirectStandardError $brainErr
     try {
       $wsUrl = ''
       $deadline = (Get-Date).AddSeconds(20)

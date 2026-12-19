@@ -29,6 +29,9 @@ pub trait Transport {
 
 /// Parse `ws://HOST:PORT/v1/session` and refuse anything that is not loopback.
 pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
+    Ok(loopback_addrs(url)?[0])
+}
+fn loopback_addrs(url: &str) -> Result<Vec<SocketAddr>, String> {
     let rest = url
         .strip_prefix("ws://")
         .ok_or("only ws:// to a local brain is supported")?;
@@ -46,11 +49,30 @@ pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
         .to_socket_addrs()
         .map_err(|e| format!("bad brain address: {e}"))?
         .collect();
-    let addr = addrs.first().copied().ok_or("bad brain address")?;
+    addrs.first().ok_or("bad brain address")?;
     if !addrs.iter().all(|a| a.ip().is_loopback()) {
         return Err("the brain must be on this machine (loopback)".into());
     }
-    Ok(addr)
+    Ok(addrs)
+}
+
+fn connect_any(addrs: &[SocketAddr], timeout: Duration) -> std::io::Result<TcpStream> {
+    let mut last = std::io::Error::from(ErrorKind::AddrNotAvailable);
+    for addr in addrs {
+        match TcpStream::connect_timeout(addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+#[test]
+fn connection_tries_the_next_loopback_address() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let failed = "[::1]:0".parse().unwrap();
+    let stream = connect_any(&[failed, addr], Duration::from_secs(1)).unwrap();
+    assert_eq!(stream.peer_addr().unwrap(), addr);
 }
 
 pub struct WsTransport {
@@ -59,8 +81,8 @@ pub struct WsTransport {
 
 impl WsTransport {
     pub fn connect(url: &str, timeout: Duration) -> Result<Self, String> {
-        let addr = loopback_addr(url)?;
-        let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
+        let addrs = loopback_addrs(url)?;
+        let stream = connect_any(&addrs, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
         stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;

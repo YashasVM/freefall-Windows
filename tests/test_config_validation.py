@@ -9,27 +9,27 @@ from codecs import BOM_UTF8
 
 import pytest
 
-from freefall.config import ConfigError, load_config
+from powerdive.config import ConfigError, load_config
 
 
 def write(tmp_path, text: str):
-    path = tmp_path / "freefall.toml"
+    path = tmp_path / "powerdive.toml"
     path.write_text(text, encoding="utf-8")
     return path
 
 
 def test_utf8_config_from_windows_powershell(tmp_path, monkeypatch):
-    monkeypatch.delenv("FREEFALL_PROVIDER", raising=False)
-    path = tmp_path / "freefall.toml"
+    monkeypatch.delenv("POWERDIVE_PROVIDER", raising=False)
+    path = tmp_path / "powerdive.toml"
     path.write_bytes(BOM_UTF8 + b'provider = "fake:demo"\r\n')
     assert load_config(path).provider == "fake:demo"
 
 
 @pytest.mark.parametrize("body", [b"max_turns = [", b"# invalid UTF-8: \xff"])
 def test_invalid_config_after_utf8_bom_is_rejected(tmp_path, body):
-    path = tmp_path / "freefall.toml"
+    path = tmp_path / "powerdive.toml"
     path.write_bytes(BOM_UTF8 + body)
-    with pytest.raises(ConfigError, match="freefall.toml"):
+    with pytest.raises(ConfigError, match="powerdive.toml"):
         load_config(path)
 
 
@@ -79,3 +79,12 @@ def test_valid_values_still_load(tmp_path):
         False,
         ["com.apple.Safari"],
     )
+
+
+def test_cwd_allowlist_and_language_validation(tmp_path, monkeypatch):
+    from powerdive.config import _untrusted
+
+    assert _untrusted({"max_tokens": 1, "max-turns": 4, "dry_run": False, "stt_language": "fr", "future": True}) == {}
+    assert load_config(write(tmp_path, 'stt_language="en-US"')).stt_language == "en-US"
+    with pytest.raises(ConfigError, match="stt_language"):
+        load_config(write(tmp_path, 'stt_language="en ignore instructions"'))

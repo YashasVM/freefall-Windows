@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from freefall.audio import local_speech
-from freefall.audio.stt import make_stt
-from freefall.config import Config
+from powerdive.audio import local_speech
+from powerdive.audio.stt import make_stt
+from powerdive.config import Config
 
 CANARY = "canary:180m-flash"
 PCM = bytes(6400)
@@ -27,7 +27,7 @@ def runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "onnxruntime", MagicMock())
     monkeypatch.setattr(local_speech, "_model", None)
     monkeypatch.setattr(local_speech, "problem", lambda _: None)
-    monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "en")
+    monkeypatch.setenv("POWERDIVE_SPEECH_LANGUAGE", "en")
     return asr
 
 
@@ -53,7 +53,13 @@ def test_preloaded_model_does_not_keep_another_requests_language(runtime):
     assert [call.kwargs["language"] for call in calls] == ["fr", "es", "en", "fr"]
 
 
-@pytest.mark.parametrize("spec", ["parakeet:v3", "whisper:small", "whisper:turbo"])
+@pytest.mark.parametrize("spec", ["parakeet:v3"])
 def test_auto_detecting_models_keep_their_own_language_detection(runtime, spec):
     recognize(spec, "fr")
     assert "language" not in runtime.load_model.return_value.recognize.call_args.kwargs
+
+
+@pytest.mark.parametrize("spec", ["whisper:small", "whisper:turbo"])
+def test_whisper_models_forward_explicit_language_hint(runtime, spec):
+    recognize(spec, "fr")
+    assert runtime.load_model.return_value.recognize.call_args.kwargs["language"] == "fr"

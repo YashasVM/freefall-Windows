@@ -11,10 +11,10 @@ import asyncio
 import pytest
 from brain_host import as_brain_host
 
-from freefall import instant
-from freefall.commands import Command, Rejected, parse_line, quote
-from freefall.safety.gate import SafetyGate
-from freefall.types import Frame
+from powerdive import instant
+from powerdive.commands import Command, Rejected, parse_line, quote
+from powerdive.safety.gate import SafetyGate
+from powerdive.types import Frame
 
 MUST_DENY_SCHEME = [
     "file:///Applications/Calculator.app",

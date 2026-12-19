@@ -15,12 +15,12 @@ import pytest
 
 from brain_host import as_brain_host
 
-from freefall.commands import parse_line
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
-from freefall.server.dispatch import WireGate
-from freefall.server.session import Session
+from powerdive.commands import parse_line
+from powerdive.config import Config
+from powerdive.decide.fake import FakeDecider
+from powerdive.safety.gate import SafetyGate
+from powerdive.server.dispatch import WireGate
+from powerdive.server.session import Session
 
 MAC_SPLITS = [
     # public #332's own cases

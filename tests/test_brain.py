@@ -1,15 +1,15 @@
 import asyncio
 
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig, timing_table
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import DisplayGeometry, Frame
+from powerdive.act.executor import Executor
+from powerdive.act.backend import DryRunBackend
+from powerdive.brain import Brain, BrainConfig, timing_table
+from powerdive.capture.ring import FrameRing
+from powerdive.clock import SessionClock
+from powerdive.decide.fake import FakeDecider
+from powerdive.providers.fake import FakeProvider
+from powerdive.safety.gate import SafetyGate
+from powerdive.safety.killswitch import KillSwitch
+from powerdive.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
@@ -259,7 +259,7 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
 
 
 def test_missing_step_done_probability_is_unverified():
-    from freefall.decide.base import Answer
+    from powerdive.decide.base import Answer
 
     class NoProbability(FakeDecider):
         async def decide(self, questions, **kwargs):
@@ -499,3 +499,175 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_local_visual_completion_is_unverified():
+    from powerdive.decide.local import LocalDecider
+
+    brain, *_ = _live('done "finished"\n', decider=LocalDecider())
+    result = asyncio.run(brain.run("verify the page"))
+    assert result.status == "done" and result.verified_p is None
+
+
+def test_nearby_repeated_clicks_and_non_user_replan():
+    brain, provider, backend, _ = _live(["click 512 300\n", "click 514 301\n", "click 515 302\n"])
+    brain.interrupt("needs_replan")
+    brain.user_idle = lambda: (_ for _ in ()).throw(AssertionError("unexpected idle wait"))
+    result = asyncio.run(brain.run("click it"))
+    assert result.status == "stuck" and _clicks(backend) == 2
+    assert "The user interrupted" not in provider.calls[0]["messages"][1].content
+
+
+def test_no_typing_after_unverified_focus():
+    brain, _, backend, _ = _live('click 10 10\ntype "secret"\npress return\n', max_turns=1)
+    asyncio.run(brain.run("fill the box"))
+    assert not any(event.kind == "unicode" for event in backend.posted)
+    assert any("Verify editable focus" in line for line in brain.feedback)
+
+
+def test_client_display_units_and_dictation_instructions(monkeypatch):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "macos")
+    brain, provider, *_ = make('done "ok"\n', platform="macos")
+    asyncio.run(brain.run("click safe"))
+    system, context = provider.calls[0]["messages"]
+    assert "1512x982 pt" in context.content
+    assert "homophones" in system.content and "self-corrections" in system.content
+
+
+def test_app_alias_match_is_unambiguous(tmp_path):
+    from powerdive.app_notes import AppNotes
+
+    notes = AppNotes(tmp_path / "notes.json")
+    notes.add("Chrome", "Use tabs")
+    assert notes.for_app("Google Chrome.exe") == ("Chrome", ["Use tabs"])
+    assert notes.for_app("Chromebook") is None
+    notes.add("Chrome Beta", "Beta only")
+    assert notes.for_app("Google Chrome Beta") is None
+
+
+def test_failed_move_invalidates_pending_mouse_hold():
+    from powerdive.act.executor import ExecResult
+
+    brain, _, backend, _ = make("move 10 10\nhold mouse\n", max_turns=1)
+    execute = brain.executor.execute
+
+    async def fail_move(cmd, frame):
+        if cmd.verb == "move":
+            return ExecResult(cmd, error="move failed")
+        return await execute(cmd, frame)
+
+    brain.executor.execute = fail_move
+    result = asyncio.run(brain.run("drag"))
+    assert result.timings[-1].extra["verdict"] == "deny"
+    assert not any(event.kind == "mouse_down" for event in backend.posted)
+
+
+def test_windows_done_after_motion_requires_a_verdict(monkeypatch):
+    from brain_host import as_brain_host
+
+    from powerdive.decide.local import LocalDecider
+
+    as_brain_host(monkeypatch, "windows")
+    brain, *_ = _live(["click 100 100\n", 'done "imported"\n'], platform="windows", decider=LocalDecider())
+    verifier = FakeProvider(script="verified")
+    brain.visual_provider = lambda: verifier
+    _screen_moves_after_each_action(brain)  # new sequence, stale capture timestamp
+    result = asyncio.run(brain.run("import clip into Premiere"))
+    assert not verifier.calls
+    assert result.status == "unverified" and result.verified_p is None
+
+
+def test_windows_stale_frame_cannot_verify_even_with_positive_decider(monkeypatch):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "windows")
+    brain, *_ = _live(["click 100 100\n", 'done "changed"\n'], platform="windows",
+                      decider=FakeDecider({"risk": 0, "step_done": 1.0}))
+    result = asyncio.run(brain.run("change scale in Settings"))
+    assert result.status == "unverified"
+
+
+def test_windows_repeat_drop_blocked_even_when_preview_moves(monkeypatch):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "windows")
+    for line in ("drag 100 100 400 400\n", "click 100 100\n"):
+        brain, _, backend, _ = _live(line, platform="windows", early_done_threshold=None)
+        _screen_moves_after_each_action(brain)
+        result = asyncio.run(brain.run("import a clip"))
+        assert result.status == "stuck" and _clicks(backend) == 1
+
+
+def test_windows_conversation_needs_no_visual_verdict(monkeypatch):
+    from brain_host import as_brain_host
+
+    from powerdive.decide.local import LocalDecider
+
+    as_brain_host(monkeypatch, "windows")
+    brain, *_ = _live('say "Hello"\ndone "answered"\n', platform="windows", decider=LocalDecider())
+    assert asyncio.run(brain.run("say hello")).status == "done"
+
+
+def test_windows_desktop_progress_requires_matching_field_readback(monkeypatch):
+    from brain_host import as_brain_host
+    from powerdive.act.executor import ExecResult
+    from powerdive.elements import ElementStore, parse_table
+
+    as_brain_host(monkeypatch, "windows")
+    for value, expected in [("wrong", 1), ("Jev", 2)]:
+        brain, provider, *_ = _live(
+            ['type #1 "Jev"\n', 'done "entered"\n'], platform="windows", desktop_voice=True,
+            max_turns=1, progress_turns=1, early_done_threshold=None,
+            decider=FakeDecider({"risk": 0, "step_done": 0.99}),
+        )
+        brain.elements = ElementStore()
+
+        def update(seq, text):
+            el = dict(n=1, role="field", title="Search", value=text, x=10, y=10, w=100, h=20)
+            brain.elements.put(parse_table(dict(table=f"t{seq}", frame_seq=seq, frame=[1280, 831], elements=[el])))
+
+        update(1, "")
+
+        async def execute(cmd, frame):
+            if cmd.verb == "el_type":
+                brain.ring.push(Frame(b"changed", 1280, 831, 1.0, display=DISPLAY))
+                update(2, value)
+            return ExecResult(cmd, posted_t=0.5)
+
+        brain.executor.execute = execute
+        result = asyncio.run(brain.run("enter Jev in search"))
+        assert result.turns == expected
+        assert result.status == ("done" if expected == 2 else "max_turns")
+        prompt, context = provider.calls[0]["messages"]
+        assert "Windows desktop session" in prompt.content and "spoken request" not in prompt.content
+        assert "Search" in context.content
+
+
+def test_windows_visual_completion_is_one_read_only_check(monkeypatch):
+    from brain_host import as_brain_host
+
+    from powerdive.decide.local import LocalDecider
+
+    as_brain_host(monkeypatch, "windows")
+    for reply in ("verified", 'say "verified"\n', "unknown", 'say "verified"\nclick 100 100\n', "not verified"):
+        brain, planner, backend, _ = _live(
+            ["click 100 100\n", 'done "imported"\n'], platform="windows", decider=LocalDecider()
+        )
+        verifier = FakeProvider(script=reply)
+        brain.visual_provider = lambda verifier=verifier: verifier
+        execute = brain.executor.execute
+
+        async def post(cmd, frame, brain=brain, execute=execute):
+            res = await execute(cmd, frame)
+            asyncio.get_running_loop().call_soon(
+                lambda: brain.ring.push(Frame(b"changed", 1280, 831, brain.clock.now(), display=DISPLAY))
+            )
+            return res
+
+        brain.executor.execute = post
+        result = asyncio.run(brain.run("import clip into Premiere"))
+        assert result.status == ("done" if reply in ("verified", 'say "verified"\n') else "unverified")
+        assert len(planner.calls) == 2 and _clicks(backend) == 1
+        assert len(verifier.calls) == 1 and verifier.calls[0]["images"] == 1

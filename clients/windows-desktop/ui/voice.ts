@@ -9,7 +9,9 @@ type Action = 'catalog' | 'install' | 'remove' | 'dictate'
 
 const byId = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.getElementById(id) as T
 
-export async function wireSpeech(onDraft: (value: string) => void) {
+const CODEX = 'codex:dictation'
+
+export async function wireSpeech(onDraft: (value: string) => void, onModel: (id: string) => void = () => {}) {
   const modal = byId<HTMLDialogElement>('speech')
   const devices = byId<HTMLSelectElement>('microphone')
   const models = byId<HTMLSelectElement>('speech-model')
@@ -29,7 +31,7 @@ export async function wireSpeech(onDraft: (value: string) => void) {
     <label class="row"><span>Read replies aloud with Windows</span><input id="spoken" type="checkbox"></label>
     <p class="hint">Uses your default voice and speakers. People nearby can hear your replies.</p>
     <label class="row"><span>Hold Ctrl+Shift+Space from any app</span><input id="voice-hotkey" type="checkbox"></label>
-    <p class="hint">Brings Freefall forward and records while held. Uses the saved microphone, model and language.</p>
+    <p class="hint">Brings Powerdive forward and records while held. Uses the saved microphone, model and language.</p>
     <button class="quiet" id="save-voice" type="button">Save voice preferences</button>`)
   status.insertAdjacentHTML('afterend', '<blockquote id="voice-preview" aria-label="Provisional transcript" hidden></blockquote>')
   byId('activity').insertAdjacentHTML('beforebegin', `
@@ -51,16 +53,19 @@ export async function wireSpeech(onDraft: (value: string) => void) {
   let hold: 'space' | 'global' | undefined
   let phase: Progress['phase']
   let saving = false
+  let cloud = false
   let timer: number | undefined
 
   function configure() {
     const model = catalog?.models.find(m => m.id === models.value)
+    const remote = model?.id === CODEX
+    const runtime = remote || catalog?.runtime
     const size = model ? Math.ceil(model.bytes / 1e6) + ' MB' : ''
-    remove.hidden = !model?.installed
+    remove.hidden = remote || !model?.installed
     remove.textContent = 'Remove model'
     removing = false
     record.hidden = !!action || !model?.installed
-    record.disabled = !catalog?.runtime || !devices.value || !model?.installed || !!action || saving
+    record.disabled = !runtime || !devices.value || !model?.installed || !!action || saving
     install.disabled = saving
     install.hidden = !!action || !model || model.installed || !catalog?.runtime
     install.textContent = 'Download ' + size
@@ -71,11 +76,13 @@ export async function wireSpeech(onDraft: (value: string) => void) {
     save.disabled = saving
     cancel.disabled = saving
     byId('voice-close').disabled = saving
-    byId('model-status').textContent = !model ? '' : model.installed ? 'Installed on this PC • ' + size
-      : 'Downloads ' + size + ' from Hugging Face. Freefall checks the model files against pinned hashes.'
-    status.textContent = !catalog ? '' : !catalog.runtime
+    byId('model-status').textContent = remote
+      ? 'OpenAI receives each speech clip after a pause or when you finish recording. Uses your Codex sign-in. No model download or API key needed.'
+      : !model ? '' : model.installed ? 'Installed on this PC • ' + size
+      : 'Downloads ' + size + ' from Hugging Face. Powerdive checks the model files against pinned hashes.'
+    status.textContent = !catalog ? '' : !runtime
       ? catalog.runtimeError === 'python' ? 'Local speech requires Python 3.12 or 3.13.'
-        : 'Dictation requires the local-stt extra in Freefall’s Python environment. You can still use spoken replies.'
+        : 'Dictation requires the local-stt extra in Powerdive’s Python environment. You can still use spoken replies.'
       : !devices.value ? 'No input device found. Connect a microphone and refresh.'
       : model?.installed ? 'Ready. Click Start recording or hold Space on that button.' : ''
   }
@@ -90,19 +97,22 @@ export async function wireSpeech(onDraft: (value: string) => void) {
   }
 
   function load(data: Catalog, reset = false) {
+    data = { ...data, models: [{ id: CODEX, bytes: 0, installed: true }, ...data.models] }
     catalog = data
     const mic = reset ? saved.device : devices.value || saved.device
     const model = reset ? saved.model : models.value
     const language = reset ? saved.language : languages.value
     devices.replaceChildren(...data.devices.map(d => new Option(d.name, d.id)))
-    models.replaceChildren(...data.models.map(m => new Option(m.id + (m.installed ? '  ·  Installed' : ''), m.id)))
+    models.replaceChildren(...data.models.map(m => new Option(m.id === CODEX ? 'OpenAI dictation · Codex' : (m.id === 'parakeet:unified-en' ? 'Parakeet Unified · English (T3 Code)' : m.id) + (m.installed ? '  ·  Installed' : ''), m.id)))
     if (mic && !data.devices.some(d => d.id === mic)) {
       const missing = new Option('Microphone disconnected • select another', '')
       missing.disabled = true
       devices.add(missing, 0)
       devices.value = ''
     } else if (mic) devices.value = mic
-    models.value = data.models.find(m => m.id === model)?.id ?? data.models.find(m => m.installed)?.id ?? data.models[0]?.id ?? ''
+    models.value = data.models.find(m => m.id === model)?.id
+      ?? data.models.find(m => m.installed && m.id === 'parakeet:unified-en')?.id
+      ?? data.models.find(m => m.installed && m.id !== CODEX)?.id ?? data.models[0]?.id ?? ''
     selectLanguage(language)
   }
 
@@ -129,6 +139,7 @@ export async function wireSpeech(onDraft: (value: string) => void) {
     try {
       await invoke('save_preferences', { prefs })
       saved = prefs
+      onModel(saved.model)
       warning = ''
     } catch (reason) { showError(reason) }
     finally {
@@ -157,6 +168,12 @@ export async function wireSpeech(onDraft: (value: string) => void) {
     let refreshing = next === 'catalog'
     try {
       const { device, model, language } = press ? saved : selection()
+      if (next === 'dictate') {
+        cloud = model === CODEX
+        byId('voice-notice').textContent = cloud
+          ? 'OpenAI dictation · Audio goes to OpenAI through your Codex sign-in when recording ends.'
+          : 'On-device dictation · Audio stays on this PC.'
+      }
       const request = next === 'catalog' ? { action }
         : next === 'dictate' ? { action, device, model, ...(language && { language }),
           ...(press && { press }), ...(hold === 'space' && { space: true }) }
@@ -234,7 +251,7 @@ export async function wireSpeech(onDraft: (value: string) => void) {
     if (payload.phase === 'recording') {
       phase = payload.phase
       const started = performance.now()
-      const tick = () => { status.textContent = (hold ? 'Release to transcribe • ' : 'Recording • ') + Math.min(30, Math.floor((performance.now() - started) / 1000)) + ' / 30 s' }
+      const tick = () => { status.textContent = (hold ? 'Release to transcribe • ' : 'Recording • ') + Math.min(120, Math.floor((performance.now() - started) / 1000)) + ' / 120 s' }
       timer = window.setInterval(tick, 1000)
       tick()
       finish.hidden = finish.disabled = false
@@ -244,7 +261,7 @@ export async function wireSpeech(onDraft: (value: string) => void) {
       phase = payload.phase
       window.clearInterval(timer)
       finish.hidden = true
-      status.textContent = 'Transcribing on this PC…'
+      status.textContent = cloud ? 'Transcribing with OpenAI…' : 'Transcribing on this PC…'
     }
   })
 
@@ -261,10 +278,12 @@ export async function wireSpeech(onDraft: (value: string) => void) {
   try {
     const prefs = await invoke<{ saved: Preferences; warning?: string }>('preferences')
     saved = prefs.saved
+    onModel(saved.model)
     warning = prefs.warning ?? ''
   } catch { warning = 'Could not load voice preferences. The shortcut is unavailable.' }
 
   function open() {
+    byId('voice-notice').textContent = 'Quick commands can run immediately. Other requests become editable drafts. Losing focus cancels recording.'
     spoken.checked = saved.spoken
     hotkey.checked = saved.hotkey
     if (!modal.open) modal.showModal()
@@ -302,7 +321,7 @@ export async function wireSpeech(onDraft: (value: string) => void) {
     if (removing) { void execute('remove'); return }
     removing = true
     remove.textContent = 'Confirm removal'
-    status.textContent = 'Remove ' + models.value + ' from this PC? Other Freefall clients may also use it.'
+    status.textContent = 'Remove ' + models.value + ' from this PC? Other Powerdive clients may also use it.'
   }
   record.onclick = () => void execute('dictate')
   record.onkeydown = event => {

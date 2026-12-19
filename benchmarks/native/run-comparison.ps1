@@ -36,15 +36,15 @@ foreach ($spec in @(@{ Name = 'upstream'; Revision = $base }, @{ Name = 'windows
     & rustup run $Toolchain cargo build --release --locked --manifest-path (Join-Path $harness 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw "Benchmark build failed: $($spec.Name)" }
     $builds[$spec.Name] = @{
-        Exe = Join-Path $harness 'target/release/freefall-native-benchmark.exe'
+        Exe = Join-Path $harness 'target/release/powerdive-native-benchmark.exe'
         Revision = $spec.Revision
         Source = $source
     }
 }
 # One identical fixture for both implementations, compiled from the baseline.
-& rustup run $Toolchain cargo build --release --locked --manifest-path (Join-Path $builds.upstream.Source 'clients/Cargo.toml') -p freefall-windows --bin freefall-fixture
+& rustup run $Toolchain cargo build --release --locked --manifest-path (Join-Path $builds.upstream.Source 'clients/Cargo.toml') -p powerdive-windows --bin powerdive-fixture
 if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
-$fixture = Join-Path $builds.upstream.Source 'clients/target/release/freefall-fixture.exe'
+$fixture = Join-Path $builds.upstream.Source 'clients/target/release/powerdive-fixture.exe'
 if ($BuildOnly) {
     Write-Output "Both revisions and shared fixture compiled; no desktop interaction. Sources: $work"
     return

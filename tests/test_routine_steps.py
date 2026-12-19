@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from freefall.commands import Command, parse_line
-from freefall.elements import parse_table
-from freefall.safety.gate import SafetyGate
-from freefall.tasks.routines import MAX_STEPS, Recording, Routine
+from powerdive.commands import Command, parse_line
+from powerdive.elements import parse_table
+from powerdive.safety.gate import SafetyGate
+from powerdive.tasks.routines import MAX_STEPS, Recording, Routine
 
 FIELD = dict(n=1, role="AXTextField", placeholder="Search", x=4, y=10, w=80, h=16)
 BUTTON = dict(n=2, role="AXButton", title="Search", x=90, y=10, w=30, h=16)
@@ -60,7 +60,8 @@ def test_native_roles_round_trip_without_fast_path_or_cross_role_rebinding():
     live = table(dict(field, n=5), dict(button, n=6))
     assert [step.resolve(live, plan.request).raw for step in plan.steps] == ['type #5 "Jev"', "press #6"]
     assert live.elements[5]["role"] == "field"
-    assert not SafetyGate.fast_field(live.elements[5])
+    assert SafetyGate.fast_field(live.elements[5])
+    assert not SafetyGate.fast_field({**live.elements[5], "secure": True})
     assert all(step.resolve(table(FIELD, BUTTON), plan.request) is None for step in plan.steps)
 
 
@@ -146,7 +147,7 @@ def test_no_free_typing_unrequested_values_or_partial_overflow():
 
 
 def test_no_credentials_in_the_original_request(monkeypatch):
-    monkeypatch.setenv("FREEFALL_TEST_TOKEN", "synthetic-value")
+    monkeypatch.setenv("POWERDIVE_TEST_TOKEN", "synthetic-value")
     for text in ("reset the password", "search for synthetic-value"):
         rec = Recording(text, "FixtureApp")
         rec.acknowledge(command("press #2", BUTTON))

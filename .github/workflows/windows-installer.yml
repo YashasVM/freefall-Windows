@@ -37,17 +37,17 @@ jobs:
       - name: Verify relocated payload
         shell: pwsh
         run: |
-          ./clients/windows/packaging/verify-msi.ps1 -MsiPath clients/windows/packaging/out/Freefall-Windows-0.2.0-x64.msi -ExpectedVersion 0.2.0 -ExpectDesktop -ExpectLocalSpeech
+          ./clients/windows/packaging/verify-msi.ps1 -MsiPath clients/windows/packaging/out/Powerdive-0.2.0-x64.msi -ExpectedVersion 0.2.0 -ExpectDesktop -ExpectLocalSpeech
       - name: Create higher-version upgrade fixture from identical payload
         shell: pwsh
         run: |
           $stage = (Resolve-Path clients/windows/packaging/out/stage).Path
-          & clients/windows/packaging/out/tools/wix-5.0.2/wix.exe build clients/windows/packaging/Freefall.wxs -arch x64 -d Version=0.2.1 -d "StageDir=$stage" -d Desktop=1 -o clients/windows/packaging/out/upgrade-fixture.msi
+          & clients/windows/packaging/out/tools/wix-5.0.2/wix.exe build clients/windows/packaging/Powerdive.wxs -arch x64 -d Version=0.2.1 -d "StageDir=$stage" -d Desktop=1 -o clients/windows/packaging/out/upgrade-fixture.msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install, real desktop demo, repair, upgrade, downgrade refusal and uninstall
         shell: pwsh
         run: |
-          ./clients/windows/packaging/test-install.ps1 -MsiPath clients/windows/packaging/out/Freefall-Windows-0.2.0-x64.msi -UpgradeMsiPath clients/windows/packaging/out/upgrade-fixture.msi -OutputDirectory installer-evidence -IsolatedMachine
+          ./clients/windows/packaging/test-install.ps1 -MsiPath clients/windows/packaging/out/Powerdive-0.2.0-x64.msi -UpgradeMsiPath clients/windows/packaging/out/upgrade-fixture.msi -OutputDirectory installer-evidence -IsolatedMachine
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -60,5 +60,5 @@ jobs:
         if: always()
         with:
           name: windows-desktop-msi-unsigned
-          path: clients/windows/packaging/out/Freefall-Windows-0.2.0-x64.msi
+          path: clients/windows/packaging/out/Powerdive-0.2.0-x64.msi
           if-no-files-found: error

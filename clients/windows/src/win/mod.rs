@@ -9,10 +9,10 @@ pub mod monitor;
 pub(crate) mod overlay;
 pub mod probe;
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::safety::StopToken;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use powerdive_client_core::backend::Backends;
+use powerdive_client_core::privacy::TargetBinding;
+use powerdive_client_core::safety::StopToken;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
     SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
@@ -20,9 +20,17 @@ use windows::Win32::UI::HiDpi::{
 
 use crate::winlist;
 
-/// Once per process, on the thread that runs the session: per-monitor DPI
+#[must_use]
+pub struct ComGuard(std::marker::PhantomData<std::rc::Rc<()>>);
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        // SAFETY: every successful CoInitializeEx, including S_FALSE, owns one thread-local reference.
+        unsafe { CoUninitialize() }
+    }
+}
+/// Once per session, on the thread that runs the session: per-monitor DPI
 /// awareness (every coordinate is a physical pixel) and a COM apartment.
-pub fn init() -> Result<(), String> {
+pub fn init() -> Result<ComGuard, String> {
     // SAFETY: process-wide settings, called before any window or COM object.
     unsafe {
         let dpi = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
@@ -40,7 +48,7 @@ pub fn init() -> Result<(), String> {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
         }
     }
-    Ok(())
+    Ok(ComGuard(std::marker::PhantomData))
 }
 
 /// The app instance for `--private NAME`: the process of the topmost visible
@@ -56,18 +64,24 @@ pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
 }
 
 pub fn backends_with_stop(target: Option<TargetBinding>, stop: StopToken) -> Result<Backends, String> {
-    session_backends(target, stop, false)
+    session_backends(target, stop, false, Vec::new())
 }
 
 pub(crate) fn session_backends(
     target: Option<TargetBinding>,
     stop: StopToken,
     drive: bool,
+    allowed: Vec<TargetBinding>,
 ) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?.with_stop(stop.clone())),
-        ax: Box::new(ax::WinAx::new()?.with_stop(stop).require_foreground(drive)),
-        input: Box::new(input::WinInput::default()),
+        ax: Box::new(
+            ax::WinAx::new()?
+                .with_stop(stop)
+                .require_foreground(drive)
+                .allow_apps(allowed.clone()),
+        ),
+        input: Box::new(input::WinInput::default().allow_apps(allowed)),
         probe: Box::new(probe::WinProbe),
     })
 }

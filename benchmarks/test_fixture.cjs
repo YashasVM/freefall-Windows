@@ -31,7 +31,7 @@ const {chromium} = require('playwright');
     await page.getByRole('button', {name: 'Cancel', exact: true}).click();
     await result(false);
     await start('type_exact');
-    await page.getByLabel('Message', {exact: true}).fill('Freefall 42!');
+    await page.getByLabel('Message', {exact: true}).fill('Powerdive 42!');
     await page.getByLabel('Message', {exact: true}).press('Enter');
     await result(true);
     await start('type_exact');

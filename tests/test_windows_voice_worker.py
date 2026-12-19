@@ -14,8 +14,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from freefall.audio import local_speech as local
-from freefall.audio.windows_worker import speech
+from powerdive.audio import local_speech as local
+from powerdive.audio.windows_worker import speech
 
 MODEL = "canary:180m-flash"
 START = {"voice": "dictate", "model": MODEL, "language": "fr", "rate": 8000}
@@ -52,7 +52,7 @@ def test_private_bridge_stream_never_enters_a_planner(monkeypatch):
         return "stop and send now"
 
     monkeypatch.setattr(local.LocalTranscription, "transcribe", transcribe)
-    monkeypatch.setitem(sys.modules, "freefall.server", None)
+    monkeypatch.setitem(sys.modules, "powerdive.server", None)
     source = io.BytesIO(b"".join(packet(p) for p in [json.dumps(START), CHUNK, CHUNK, "finish"]))
     sink = io.BytesIO()
     with monkeypatch.context() as streams:
@@ -205,3 +205,45 @@ def test_runtime_failure_and_empty_output(monkeypatch, fails):
 
     monkeypatch.setattr(local.LocalTranscription, "transcribe", transcribe)
     assert run(START, CHUNK, "finish")[-1] == {"error": "decoder" if fails else "empty"}
+
+
+def test_click_and_hardware_mute_are_distinct():
+    assert run(START, b"\xff\x7f" + bytes(7998), "finish")[-1] == {"error": "silence"}
+    assert run(START, bytes(16000), "finish")[-1] == {"error": "muted"}
+
+
+def test_failed_preview_does_not_lose_final(monkeypatch):
+    async def decode(self, pcm, rate):
+        if len(pcm) == 8 * len(CHUNK):
+            raise RuntimeError("preview failed")
+        return "real request"
+
+    monkeypatch.setattr(local.LocalTranscription, "transcribe", decode)
+    assert run(START, *([CHUNK] * 10), "finish")[-1] == {"text": "real request"}
+
+
+def test_multilingual_live_stop_and_noise(monkeypatch):
+    from powerdive.audio.utterance import clean_transcript
+
+    async def decode(*args):
+        return "Um, hey please can you arrête !"
+
+    monkeypatch.setattr(local.LocalTranscription, "transcribe", decode)
+    assert run(dict(START, final_only=True), CHUNK, "finish")[-1]["stop"]
+    for text in ["Thank you.", "Thanks for watching.", "MBC News", "Subscribe", "Amara.org",
+                 "[BLANK_AUDIO]", "a loop a loop a loop"]:
+        assert clean_transcript(text) == ""
+    assert clean_transcript("Type thank you.") == "Type thank you."
+
+
+def test_long_recording_is_decoded_in_bounded_chunks(monkeypatch):
+    lengths = []
+
+    async def decode(self, pcm, rate):
+        lengths.append(len(pcm))
+        return f"part {len(lengths)}"
+
+    monkeypatch.setattr(local.LocalTranscription, "transcribe", decode)
+    result = run(dict(START, final_only=True), CHUNK * 120, CHUNK * 8, "finish")
+    assert result[-1] == {"text": "part 1 part 2"}
+    assert lengths == [8000 * 56, 8000 * 8]

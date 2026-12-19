@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, Foreground};
 use crate::draw::{Drawing, Overlay, Placement, Spec};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -23,7 +23,7 @@ use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// `client` in session.create, e.g. "freefall-windows/0.1".
+    /// `client` in session.create, e.g. "powerdive-windows/0.1".
     pub client_name: String,
     pub mode: Mode,
     pub scope: CaptureScope,
@@ -61,6 +61,15 @@ struct Pending {
     scope: CaptureScope,
 }
 
+#[derive(Debug, Default, Copy, Clone, Serialize)]
+pub struct CaptureMetrics {
+    pub frames: u32,
+    pub capture_us: u64,
+    pub encode_us: u64,
+    pub accessibility_us: u64,
+    pub jpeg_bytes: u64,
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -68,12 +77,16 @@ pub struct Client<T: Transport> {
     started: Instant,
     ids: u64,
     pub session: Option<String>,
+    pub metrics: CaptureMetrics,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     last_plan: Option<CapturePlan>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    desktop: Option<Foreground>,
+    desktop_read: Option<Instant>,
+    desktop_since: u32,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -87,7 +100,7 @@ pub struct Client<T: Transport> {
     pending: Option<Pending>,
     seen_requests: HashSet<String>,
     guarded_commands: HashSet<String>,
-    approved_command: Option<Pending>,
+    approved_commands: std::collections::HashMap<String, Pending>,
     active_task: Option<Value>,
     /// None for protocol clients accepting externally started tasks.
     local_prompt: Option<bool>,
@@ -115,12 +128,16 @@ impl<T: Transport> Client<T> {
             started: Instant::now(),
             ids: 0,
             session: None,
+            metrics: CaptureMetrics::default(),
             seq: 0,
             frames: VecDeque::new(),
             last_plan: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
+            desktop: None,
+            desktop_read: None,
+            desktop_since: 0,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -131,7 +148,7 @@ impl<T: Transport> Client<T> {
             pending: None,
             seen_requests: HashSet::new(),
             guarded_commands: HashSet::new(),
-            approved_command: None,
+            approved_commands: Default::default(),
             active_task: None,
             local_prompt: None,
             monitor: None,
@@ -198,7 +215,7 @@ impl<T: Transport> Client<T> {
 
     fn end_task(&mut self) -> Result<(), String> {
         self.queue.clear();
-        self.approved_command = None;
+        self.approved_commands.clear();
         self.wake = None;
         if self.active_task.take().is_some() && self.local_prompt.is_some() {
             self.local_prompt = Some(false);
@@ -228,9 +245,9 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
-        if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
-            if self.overlay.is_some() {
+        if target_app.is_some() || self.desktop_ax() {
+            capabilities.push(CAPABILITIES[1].to_string());
+            if target_app.is_some() && self.overlay.is_some() {
                 capabilities.push(CAPABILITIES[2].to_string());
             }
         }
@@ -271,7 +288,7 @@ impl<T: Transport> Client<T> {
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.stop.check()?;
         self.deny_pending()?;
-        self.approved_command = None;
+        self.approved_commands.clear();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))?;
         if self.local_prompt.is_some() {
             self.local_prompt = Some(true);
@@ -305,11 +322,11 @@ impl<T: Transport> Client<T> {
         let Some(session) = self.session.clone() else {
             return Err("confirmation before session creation".into());
         };
-        self.approved_command = None;
         let new_command = if let Some(cmd) = &request.cmd_id {
             if cmd.trim().is_empty() || cmd.len() > 256 || self.guarded_commands.len() >= 4096 {
                 return Err("invalid confirmation command id or session limit exceeded".into());
             }
+            self.approved_commands.remove(cmd);
             self.guarded_commands.insert(cmd.clone())
         } else {
             true
@@ -360,8 +377,12 @@ impl<T: Transport> Client<T> {
         let valid = self.live_request(p);
         let pending = self.pending.take();
         self.reply(id.to_string(), approved && valid)?;
-        if approved && valid {
-            self.approved_command = pending.filter(|p| p.request.cmd_id.is_some());
+        if approved
+            && valid
+            && let Some(p) = pending
+            && let Some(cmd) = p.request.cmd_id.clone()
+        {
+            self.approved_commands.insert(cmd, p);
         }
         Ok(valid)
     }
@@ -383,6 +404,8 @@ impl<T: Transport> Client<T> {
     fn invalidate_observations(&mut self) {
         self.frames.clear();
         self.last_plan = None;
+        self.desktop = None;
+        self.desktop_read = None;
         self.tables.clear();
         self.last_table = None;
     }
@@ -408,8 +431,15 @@ impl<T: Transport> Client<T> {
         };
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
+        let front = self.desktop_ax().then(|| self.b.ax.foreground(plan.region)).flatten();
         let captured = self.now();
+        let began = Instant::now();
         let frame = self.b.capture.grab(display, &plan)?;
+        self.metrics.frames += 1;
+        self.metrics.jpeg_bytes += frame.jpeg.len() as u64;
+        let encode = self.b.capture.last_encode_us();
+        self.metrics.encode_us += encode;
+        self.metrics.capture_us += (began.elapsed().as_micros() as u64).saturating_sub(encode);
         self.stop.check()?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.invalidate_observations();
@@ -450,17 +480,75 @@ impl<T: Transport> Client<T> {
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
+        let ax_start = Instant::now();
         if let Some(target) = self.binding() {
-            self.send_table(target, seq, plan.region, size)?;
+            let tree = self.b.ax.tree(target, plan.region, size)?;
+            self.stop.check()?;
+            let (elements, truncated) = privacy::element_table(&tree, target, size);
+            self.publish_table(seq, size, elements, truncated)?;
+        } else if self.desktop_ax() {
+            self.observe_desktop(front, seq, plan.region, size)?;
         }
+        self.metrics.accessibility_us += ax_start.elapsed().as_micros() as u64;
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
-        self.stop.check()?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
+    fn desktop_ax(&self) -> bool {
+        self.binding().is_none()
+            && self.cfg.mode == Mode::Drive
+            && self.cfg.drive_consent
+            && self.b.ax.supports_foreground()
+    }
+
+    fn observe_desktop(
+        &mut self,
+        front: Option<Foreground>,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+    ) -> Result<(), String> {
+        let mut scope = front.filter(|f| self.b.ax.foreground(region) == Some(*f));
+        if scope.is_some()
+            && scope == self.desktop
+            && self
+                .desktop_read
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
+            && let Some((elements, _)) = &self.last_table
+        {
+            return self.publish_table(seq, size, elements.clone(), false);
+        }
+        let mut result = (Vec::new(), false);
+        if let Some(f) = scope {
+            let tree = self.b.ax.foreground_tree(f, region, size);
+            self.stop.check()?;
+            if let Ok(tree) = tree
+                && self.b.ax.foreground(region) == Some(f)
+            {
+                result = privacy::element_table(&tree, f.owner, size);
+            } else {
+                scope = None;
+            }
+        }
+        if self.desktop != scope {
+            self.tables.clear();
+            self.last_table = None;
+        }
+        self.desktop = scope;
+        self.desktop_read = Some(Instant::now());
+        self.publish_table(seq, size, result.0, result.1)
+    }
+
+    fn publish_table(
+        &mut self,
+        seq: u32,
+        size: [u32; 2],
+        elements: Vec<AxElement>,
+        truncated: bool,
+    ) -> Result<(), String> {
+        if self
+            .last_table
+            .as_ref()
+            .is_some_and(|(previous, frame)| previous == &elements && *frame == size)
             && let Some((table, _)) = self.tables.back()
         {
             let table = table.clone();
@@ -475,6 +563,10 @@ impl<T: Transport> Client<T> {
                     unchanged: Some(true),
                 },
             );
+        }
+        if self.desktop.is_some() {
+            self.desktop_since = seq;
+            self.tables.clear();
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
@@ -666,6 +758,9 @@ impl<T: Transport> Client<T> {
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
         let outcome = self.run(c);
+        // A raw click or key can change the foreground tree just as an
+        // element action can. Never relabel the pre-action cache as evidence.
+        self.desktop_read = None;
         if outcome.is_err() && !self.b.input.held().is_empty() {
             self.release_input();
         }
@@ -697,8 +792,8 @@ impl<T: Transport> Client<T> {
         }
         if self.guarded_commands.contains(&c.cmd_id)
             && !self
-                .approved_command
-                .take()
+                .approved_commands
+                .remove(&c.cmd_id)
                 .is_some_and(|p| p.request.cmd_id.as_ref() == Some(&c.cmd_id) && self.live_request(&p))
         {
             return Err("bad_command: missing or expired approval".into());
@@ -771,7 +866,12 @@ impl<T: Transport> Client<T> {
             }
         };
         if user_escape && self.overlay.is_some() && self.interrupted.is_none() && !self.stopped() {
-            self.clear_drawings()?;
+            let cleanup = self.clear_drawings();
+            if result.is_ok() {
+                cleanup?;
+            } else if let Err(e) = cleanup {
+                self.log.push(format!("drawing cleanup failed: {e}"));
+            }
         }
         result
     }
@@ -931,7 +1031,25 @@ impl<T: Transport> Client<T> {
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
+        let target = if let Some(target) = self.binding() {
+            target
+        } else if self.desktop_ax() {
+            let scope = self.desktop.ok_or("stale_target")?;
+            let seq = c.frame_seq.or(c.seq).ok_or("stale_target")?;
+            let (_, m) = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq && seq >= self.desktop_since)
+                .ok_or("stale_target")?;
+            if self.b.ax.foreground(m.region) != Some(scope) {
+                self.invalidate_observations();
+                return Err("stale_target".into());
+            }
+            self.desktop_read = None;
+            scope.owner
+        } else {
+            return Err("no_target_app".into());
+        };
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
             _ => unreachable!(),
@@ -952,6 +1070,10 @@ impl<T: Transport> Client<T> {
         }
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        // Foreground backends validate the live UIA reference in act.
+        if self.desktop_ax() {
+            return Ok(el);
+        }
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
@@ -1000,6 +1122,9 @@ impl<T: Transport> Client<T> {
         }
         self.stop.check()?;
         let via = self.b.ax.act(target, &current, &action)?;
+        if via == "ax-value-verified" {
+            return Ok(json!({"via":"ax-value","value_verified":true,"element":read_back}));
+        }
         Ok(json!({ "via": via, "element": read_back }))
     }
 
@@ -1042,7 +1167,7 @@ impl<T: Transport> Client<T> {
             // even before transport cleanup or caller teardown.
             self.overlay = None;
         }
-        self.approved_command = None;
+        self.approved_commands.clear();
         self.deny_pending()?;
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();

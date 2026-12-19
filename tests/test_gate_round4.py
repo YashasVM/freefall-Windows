@@ -13,7 +13,7 @@ Rust clients report text fields as "field": a click on one left focus unknown.
 
 import pytest
 
-from freefall.decide.local import risky
+from powerdive.decide.local import risky
 
 from test_gate_round3 import DELETE, FIELD, REPORT, SEARCH, el, lag, run
 
@@ -26,7 +26,7 @@ UNKNOWN = "(the focused element is unknown)"
     [
         ('type #3 "Jev"\ntype "\\t"\npress return\ndone "x"\n', "press return"),
         ('type #3 "Jev\\t"\npress space\ndone "x"\n', "press space"),
-        ('type #3 "Jev\\t"\ntype "Bob Smith"\ndone "x"\n', 'type "Bob Smith"'),
+        ('type #3 "Jev\\t"\ntype " "\ndone "x"\n', 'type " "'),
     ],
 )
 def test_a_typed_tab_then_a_press_asks(monkeypatch, script, asked_line):

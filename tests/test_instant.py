@@ -13,12 +13,12 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from freefall import instant
-from freefall.commands import Command, Rejected, parse_line
-from freefall.config import Config
-from freefall.safety.gate import SafetyGate
-from freefall.server import Hub
-from freefall.server.session import HEADER
+from powerdive import instant
+from powerdive.commands import Command, Rejected, parse_line
+from powerdive.config import Config
+from powerdive.safety.gate import SafetyGate
+from powerdive.server import Hub
+from powerdive.server.session import HEADER
 from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
@@ -76,6 +76,9 @@ def test_grammar_matches(text, kind, extra):
         "find the cheapest flight to Lisbon",
         "open settings and turn on dark mode",
         "open the file in Preview",
+        "back",
+        "type email",
+        "type message",
         "type a reply to Anna",
         "type thanks, see you then",
         "press the blue button",
@@ -264,7 +267,7 @@ class NoNetwork:
         monkeypatch.setattr(socket.socket, "connect", connect)
         monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
         monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-        monkeypatch.setattr("freefall.server.session.get_provider", no_model)
+        monkeypatch.setattr("powerdive.server.session.get_provider", no_model)
 
 
 @asynccontextmanager
@@ -447,7 +450,7 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
         built.append(args[0])
         return Planner()
 
-    monkeypatch.setattr("freefall.server.session.get_provider", provider)
+    monkeypatch.setattr("powerdive.server.session.get_provider", provider)
     monkeypatch.setenv(
         "OPENAI_API_KEY", "test-key"
     )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
@@ -466,3 +469,8 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_fillers_and_quoted_noun():
+    assert instant.match('um, okay hey please could you type "message"').text == "message"
+    assert instant.match("uh like please can you go back").kind == "press"

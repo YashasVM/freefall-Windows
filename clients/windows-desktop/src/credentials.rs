@@ -11,7 +11,7 @@ fn target(provider: Provider) -> Result<Vec<u16>, String> {
     if !provider.uses_api_key() {
         return Err("This provider does not use a stored API key.".into());
     }
-    Ok(format!("in.yash0.freefall.windows/{}\0", provider.id())
+    Ok(format!("in.yash0.powerdive.windows/{}\0", provider.id())
         .encode_utf16()
         .collect())
 }

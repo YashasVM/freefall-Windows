@@ -6,7 +6,7 @@
 //! time (GetProcessTimes); a process counts as alive only while a zero-timeout
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
-use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+use powerdive_client_core::privacy::{TargetBinding, WindowInfo};
 
 /// A FILETIME (100 ns ticks since 1601) as one number: the process creation
 /// time that pins a pid to one process instance.
@@ -29,7 +29,9 @@ pub struct RawWindow {
     pub tool: bool,
     /// DWMWA_EXTENDED_FRAME_BOUNDS: `[left, top, right, bottom]` in physical
     /// pixels, without the invisible resize borders.
-    pub bounds: [i32; 4],
+    pub extended_bounds: [i32; 4],
+    /// GetWindowRect includes the invisible border in a WGC surface.
+    pub window_rect: [i32; 4],
     /// GetClassNameW.
     pub class: String,
     /// A Store app frame's child windows as (class, pid, hwnd); empty otherwise.
@@ -81,11 +83,11 @@ impl RawWindow {
         self.visible
             && !self.cloaked
             && !self.iconic
-            && self.bounds[2] > self.bounds[0]
-            && self.bounds[3] > self.bounds[1]
+            && self.extended_bounds[2] > self.extended_bounds[0]
+            && self.extended_bounds[3] > self.extended_bounds[1]
     }
     pub fn rect(&self) -> [f64; 4] {
-        let [l, t, r, b] = self.bounds;
+        let [l, t, r, b] = self.extended_bounds;
         [l as f64, t as f64, (r - l) as f64, (b - t) as f64]
     }
 }
@@ -169,7 +171,7 @@ mod tests {
             hwnd,
             pid,
             visible: true,
-            bounds,
+            extended_bounds: bounds,
             ..Default::default()
         }
     }
@@ -321,7 +323,7 @@ mod tests {
     #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
-        assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
+        assert!(exe_matches(r"C:\x\powerdive-fixture.exe", "powerdive-fixture.exe"));
         assert!(!exe_matches(r"C:\x\notepad++.exe", "notepad"));
         assert!(!exe_matches(r"C:\x\a.exe", ""));
         let a = TargetBinding { pid: 1, start_time: 5 };

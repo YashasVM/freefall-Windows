@@ -14,11 +14,11 @@ import json
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate, fast_name_ok, plain_line
+from powerdive.commands import parse_line
+from powerdive.decide.fake import FakeDecider
+from powerdive.elements import parse_table
+from powerdive.providers.fake import FakeProvider
+from powerdive.safety.gate import SafetyGate, fast_name_ok, plain_line
 
 from brain_host import as_brain_host
 from test_elements import FIELD, SEARCH, SEND, client, payload
@@ -331,9 +331,9 @@ def test_held_keys_turn_typing_into_chords_and_are_never_fast(monkeypatch):
 def wire_gate_verdicts(reported, lines, gate_held=()):
     """App-client gate (WireGate): the client reports `reported` held, the
     gate itself approved `gate_held`. Verdicts after `finalize`."""
-    from freefall.config import Config
-    from freefall.server.dispatch import WireGate
-    from freefall.server.session import Session
+    from powerdive.config import Config
+    from powerdive.server.dispatch import WireGate
+    from powerdive.server.session import Session
 
     async def go():
         s = Session(Config(decider="fake"))
@@ -410,7 +410,7 @@ def test_fast_path_off_and_risk_check_off():
 
 
 def test_config_default_and_untrusted_cwd_config():
-    from freefall.config import CWD_CONFIG_UNTRUSTED, Config
+    from powerdive.config import CWD_CONFIG_UNTRUSTED, Config
 
     assert Config().risk_fast_path is True
     assert "risk_fast_path" in CWD_CONFIG_UNTRUSTED
@@ -423,9 +423,9 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
     gives the client's result fields for a command (default ok); `sent`
     collects every command dict the client got."""
     decider = FakeDecider({"risk": risk_score, "step_done": 1.0})
-    monkeypatch.setattr("freefall.decide.fake.create", lambda *_: decider)
+    monkeypatch.setattr("powerdive.decide.fake.create", lambda *_: decider)
     planner = FakeProvider(script=[script, 'done "stopped"\n'])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
     ran = []
     as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
@@ -445,6 +445,12 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
                             result.update(reply(c))
                         if result["ok"]:
                             ran.append(c["line"])
+                        if c["line"] == "click 44 18" and result["ok"]:
+                            await send(
+                                ws,
+                                "client.state",
+                                ax_focus=dict(role="AXTextField", title="Search", editable=True, after_cmd=c["cmd_id"]),
+                            )
                         await send(ws, "computer.command.results", results=[result])
                 elif kind == "confirm.request":
                     await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)

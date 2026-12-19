@@ -5,10 +5,10 @@ import os
 import pytest
 from private_files import assert_private, grant_everyone
 
-from freefall.config import Config
-from freefall.server import socket_path
-from freefall.storage import default_data_dir
-from freefall.tasks import TaskStore
+from powerdive.config import Config
+from powerdive.server import socket_path
+from powerdive.storage import default_data_dir
+from powerdive.tasks import TaskStore
 
 
 @pytest.fixture
@@ -28,7 +28,7 @@ def test_task_store_creates_a_private_data_dir(home):
 
 
 def test_cli_then_brain_works_on_a_fresh_home(home):
-    folder = home / "Local/Freefall/brain" if os.name == "nt" else home / ".freefall"
+    folder = home / "Local/Powerdive/brain" if os.name == "nt" else home / ".powerdive"
     assert Config().data_dir == str(folder)
     TaskStore(folder / "tasks.sqlite").close()
     suffix = "json" if os.name == "nt" else "sock"
@@ -36,7 +36,7 @@ def test_cli_then_brain_works_on_a_fresh_home(home):
 
 
 def test_brain_tightens_a_dir_others_could_only_read(home):
-    folder = home / ".freefall"
+    folder = home / ".powerdive"
     folder.mkdir()
     if os.name == "nt":
         import ntsecuritycon as rights
@@ -50,7 +50,7 @@ def test_brain_tightens_a_dir_others_could_only_read(home):
 
 @pytest.mark.parametrize("unsafe", [0o775, 0o777, 0o757])
 def test_brain_still_refuses_a_dir_others_could_write(home, unsafe):
-    folder = home / ".freefall"
+    folder = home / ".powerdive"
     folder.mkdir()
     if os.name == "nt":
         import ntsecuritycon as rights

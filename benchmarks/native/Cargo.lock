@@ -76,7 +76,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-client-core"
+name = "powerdive-client-core"
 version = "0.2.0"
 dependencies = [
  "serde",
@@ -85,19 +85,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-native-benchmark"
+name = "powerdive-native-benchmark"
 version = "0.1.0"
 dependencies = [
- "freefall-client-core",
- "freefall-windows",
+ "powerdive-client-core",
+ "powerdive-windows",
  "serde_json",
 ]
 
 [[package]]
-name = "freefall-windows"
+name = "powerdive-windows"
 version = "0.2.0"
 dependencies = [
- "freefall-client-core",
+ "powerdive-client-core",
  "windows",
 ]
 

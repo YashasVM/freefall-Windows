@@ -6,12 +6,13 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
+mod drag;
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
-use freefall_client_core::plan::{Held, PlannedEvent};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use powerdive_client_core::backend::Input;
+use powerdive_client_core::plan::{Held, PlannedEvent};
+use powerdive_client_core::privacy::TargetBinding;
+use powerdive_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -32,6 +33,7 @@ use crate::winlist;
 /// skips it and `release_all` lets go of it.
 #[derive(Default)]
 pub struct WinInput {
+    allowed: Vec<TargetBinding>,
     held: Held,
     owner: Option<HoldOwner>,
 }
@@ -269,7 +271,139 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
     }
 }
 
+pub(crate) fn cursor() -> Result<POINT, String> {
+    let mut p = POINT::default();
+    // SAFETY: writable stack output.
+    unsafe { GetCursorPos(&mut p) }.map_err(err("cursor"))?;
+    Ok(p)
+}
+
+pub(crate) fn mouse_busy() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+    // SAFETY: button state query only.
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0)
+}
+
+#[test]
+fn focus_changes_are_expected_between_fullscreen_mouse_events() {
+    use PlannedEvent::*;
+    let button = powerdive_client_core::lines::Button::Left;
+    let mouse = [MouseMove { x: -10., y: 40. }, MouseDown { button }, MouseUp { button }];
+    assert!(!pin_focus(false, &mouse[2..]));
+    assert!(!pin_focus(false, &mouse));
+    assert!(pin_focus(true, &mouse));
+    assert!(pin_focus(false, &[Unicode { text: "a".into() }]));
+}
+#[test]
+fn cursor_rounding_at_negative_display_origins() {
+    let end = POINT { x: -1920, y: -300 };
+    assert!(near(end, POINT { x: -1919, y: -302 }));
+    assert!(!near(end, POINT { x: -1917, y: -300 }));
+}
+fn near(a: POINT, b: POINT) -> bool {
+    a.x.abs_diff(b.x) <= 2 && a.y.abs_diff(b.y) <= 2
+}
+
+fn pin_focus(private: bool, events: &[PlannedEvent]) -> bool {
+    private
+        || events.iter().any(|e| {
+            matches!(
+                e,
+                PlannedEvent::KeyDown { .. } | PlannedEvent::KeyUp { .. } | PlannedEvent::Unicode { .. }
+            )
+        })
+}
+
+fn interpolate(a: POINT, b: POINT, t: f64) -> POINT {
+    let f = t * t * (3.0 - 2.0 * t);
+    let axis = |x: i32, y: i32| (x as f64 + (y as f64 - x as f64) * f).round() as i32;
+    POINT {
+        x: axis(a.x, b.x),
+        y: axis(a.y, b.y),
+    }
+}
+
+fn click_point(events: &[PlannedEvent], held: &Held) -> Option<POINT> {
+    use PlannedEvent::*;
+    match events {
+        [MouseMove { x, y }, MouseDown { button }, MouseUp { button: up }, ..]
+            if button == up && held.names().len() == held.keys().len() =>
+        {
+            Some(POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            })
+        }
+        _ => None,
+    }
+}
+
+static PACE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_pace(pace: u8) {
+    PACE.store(pace, std::sync::atomic::Ordering::Relaxed);
+}
+fn animate_click(pace: u8) -> bool {
+    pace == 2 // Deliberate
+}
+
+#[test]
+fn only_deliberate_clicks_wait_for_animation() {
+    assert!(!animate_click(0));
+    assert!(!animate_click(1));
+    assert!(animate_click(2));
+}
+
+pub(crate) fn glide(end: POINT, mut check: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    let start = cursor()?;
+    let mut expected = start;
+    let screen = screen_and_layout().0;
+    let distance = (end.x as f64 - start.x as f64).hypot(end.y as f64 - start.y as f64);
+    let animated = animate_click(PACE.load(std::sync::atomic::Ordering::Relaxed));
+    let duration = (distance.sqrt() * 5.0).clamp(32.0, 210.0) * 1.8;
+    let began = std::time::Instant::now();
+    loop {
+        if animated && distance > 1.0 {
+            sleep(8);
+        }
+        check()?;
+        if mouse_busy() || screen_and_layout().0 != screen || !near(cursor()?, expected) {
+            return Err("input: mouse or screen changed".into());
+        }
+        let t = if !animated || distance <= 1.0 {
+            1.0
+        } else {
+            (began.elapsed().as_secs_f64() * 1000.0 / duration).min(1.0)
+        };
+        let p = interpolate(start, end, t);
+        let records = keys::records(
+            &[PlannedEvent::MouseMove {
+                x: p.x.into(),
+                y: p.y.into(),
+            }],
+            screen,
+        )?;
+        if send(&records) != 1 {
+            return Err("input: cursor movement blocked (check UIPI/elevation)".into());
+        }
+        // Windows clips intermediate points in gaps between monitors.
+        expected = cursor()?;
+        if t >= 1.0 {
+            if !near(expected, end) {
+                return Err("input: cursor missed target".into());
+            }
+            return check();
+        }
+    }
+}
+
 impl WinInput {
+    pub(super) fn allow_apps(mut self, apps: Vec<TargetBinding>) -> Self {
+        self.allowed = apps;
+        self
+    }
+
     fn drive(
         &mut self,
         events: &[PlannedEvent],
@@ -282,9 +416,17 @@ impl WinInput {
         // SAFETY: read-only foreground query.
         let front = unsafe { GetForegroundWindow() };
         let pid = probe::pid_of(front);
+        let pinned = pin_focus(target.is_some(), events);
+        if pinned {
+            probe::check_input_access(pid)?;
+        }
         let identity = TargetBinding {
             pid,
-            start_time: probe::start_time(pid).ok_or("off_target_window")?,
+            start_time: if pinned {
+                probe::start_time(pid).ok_or("input: cannot verify foreground process (check elevation/UIPI)")?
+            } else {
+                probe::start_time(pid).unwrap_or_default()
+            },
         };
         let (screen, layout) = screen_and_layout();
         let owner = HoldOwner {
@@ -293,8 +435,34 @@ impl WinInput {
             screen,
             layout,
         };
+        let allowed = &self.allowed;
         let mut check = |batch: &[PlannedEvent], held: &Held| {
             check_stop(cancelled)?;
+            if !allowed.is_empty() {
+                let accepts = |h| allowed.iter().any(|&app| owned_by(h, app));
+                // Check both endpoints before pressing, then check the actual
+                // hit window again at each irreversible pointer boundary.
+                if batch.len() == 1
+                    && matches!(
+                        batch[0],
+                        PlannedEvent::MouseDown { .. } | PlannedEvent::MouseUp { .. } | PlannedEvent::Scroll { .. }
+                    )
+                {
+                    let point = cursor()?;
+                    if !accepts(unsafe { WindowFromPoint(point) }) {
+                        return Err("off_target_window: outside approved apps".into());
+                    }
+                }
+                if pin_focus(false, batch) && !accepts(front) {
+                    return Err("off_target_window: foreground app not approved".into());
+                }
+                if batch.iter().any(|e| {
+                    matches!(e,PlannedEvent::KeyDown { key }
+                    if matches!(key.as_str(), "win" | "windows" | "command" | "cmd" | "meta"))
+                }) {
+                    return Err("off_target_window: desktop shortcuts unavailable in restricted task".into());
+                }
+            }
             // SAFETY: system queries only. No dispatch until every check succeeds.
             keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held))?;
             if let Some(target) = target {
@@ -323,22 +491,91 @@ impl WinInput {
                     return Err("off_target_window: the target app is not in front".into());
                 }
             }
-            if !owner.valid() {
+            if (pin_focus(target.is_some(), batch) && !owner.valid()) || screen_and_layout().0 != screen {
                 return Err("off_target_window: foreground or layout changed".into());
             }
+            if matches!(batch, [PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. }]) {
+                // SAFETY: read-only hit test at the actual cursor.
+                let point = cursor()?;
+                probe::check_input_access(probe::pid_of(unsafe { WindowFromPoint(point) }))?;
+            }
             check_stop(cancelled)
+        };
+        // drive_checked preflights the full plan before checking individual events.
+        let destination = click_point(events, &self.held);
+        let click_hit = destination.map(drag::Hit::at).transpose()?;
+        if !allowed.is_empty() {
+            for event in events {
+                if let PlannedEvent::MouseMove { x, y } = event {
+                    let point = POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    };
+                    let hit = unsafe { WindowFromPoint(point) };
+                    if !allowed.iter().any(|&app| owned_by(hit, app)) {
+                        return Err("off_target_window: endpoint outside approved apps".into());
+                    }
+                }
+            }
+        }
+        let mut gesture = drag::Drag::prepare(events, &self.held, front)?;
+        let expanded = gesture.as_mut().map(|g| std::mem::take(&mut g.events));
+        let events = expanded.as_deref().unwrap_or(events);
+        let mut pending = destination;
+        let mut skip_glided_move = destination.is_some();
+        let mut checked = |batch: &[PlannedEvent], held: &Held| {
+            if let Some(g) = &mut gesture {
+                let result = check(batch, held).and_then(|_| g.check(batch)).and_then(|_| {
+                    if matches!(batch, [PlannedEvent::MouseDown { .. } | PlannedEvent::MouseUp { .. }]) {
+                        check(batch, held)?;
+                    }
+                    Ok(())
+                });
+                if result.is_err() {
+                    g.cancel_explorer(held);
+                }
+                result?;
+            } else {
+                check(batch, held)?;
+            }
+            if let [PlannedEvent::MouseMove { .. }] = batch {
+                if let Some(end) = pending.take() {
+                    glide(end, || check(batch, held))?;
+                }
+            } else if let (Some(end), [PlannedEvent::MouseDown { .. }]) = (destination, batch) {
+                if let Some(hit) = &click_hit {
+                    hit.verify(end)?;
+                    check(batch, held)?;
+                }
+                if cursor()? != end || mouse_busy() {
+                    return Err("input: cursor or button state changed".into());
+                }
+            }
+            Ok(())
         };
         let result = keys::drive_checked(
             events,
             screen,
             &layout_fn(layout),
             &mut self.held,
-            &mut send,
+            &mut |records| {
+                if skip_glided_move
+                    && matches!(records,[Record::Mouse{flags,..}] if flags & keys::MOUSEEVENTF_MOVE != 0)
+                {
+                    skip_glided_move = false;
+                    records.len()
+                } else {
+                    send(records)
+                }
+            },
             &mut sleep,
-            &mut check,
+            &mut checked,
         );
         self.owner = (!self.held.is_empty()).then_some(owner);
         result?;
+        if expanded.is_some() {
+            check_stop(cancelled)?;
+        }
         Ok("hid-events")
     }
 }
@@ -349,6 +586,7 @@ impl Input for WinInput {
     }
 
     fn ensure_open(&self, target: TargetBinding, mode: Mode) -> Result<&'static str, String> {
+        probe::check_input_access(target.pid)?;
         let top = top_window(target)?;
         if !owned_by(top, target) || (mode == Mode::Drive && !in_front(target)) {
             return Err("off_target_window".into());
@@ -373,7 +611,11 @@ impl Input for WinInput {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<&'static str, String> {
         match mode {
-            Mode::Background => background(events, target.ok_or("no_target_app")?, cancelled),
+            Mode::Background => {
+                let target = target.ok_or("no_target_app")?;
+                probe::check_input_access(target.pid)?;
+                background(events, target, cancelled)
+            }
             Mode::Drive => self.drive(events, target, cancelled),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
@@ -424,5 +666,32 @@ impl WinInput {
         self.held.clear();
         self.owner = None;
         Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    use powerdive_client_core::lines::Button;
+    #[test]
+    fn smooth_path_and_click_only() {
+        use PlannedEvent::*;
+        let a = POINT { x: -500, y: 100 };
+        let b = POINT { x: 500, y: -100 };
+        assert_eq!(interpolate(a, b, 0.0), a);
+        assert_eq!(interpolate(a, b, 1.0), b);
+        assert_eq!(interpolate(a, b, 0.5), POINT::default());
+        assert!(interpolate(a, b, 0.25).x < -250);
+        let mut plan = [
+            MouseMove { x: 500.0, y: -100.0 },
+            MouseDown { button: Button::Left },
+            MouseUp { button: Button::Left },
+        ];
+        let mut held = Held::default();
+        assert_eq!(click_point(&plan, &held), Some(b));
+        held.apply(&plan[1]);
+        assert_eq!(click_point(&plan, &held), None);
+        plan[2] = MouseMove { x: 1.0, y: 2.0 };
+        assert_eq!(click_point(&plan, &Held::default()), None);
     }
 }

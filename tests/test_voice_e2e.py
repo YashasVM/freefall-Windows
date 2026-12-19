@@ -17,11 +17,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall.audio import read_wav
-from freefall.audio.sources import resample
-from freefall.audio.utterance import clean_transcript, heard_speech, is_stop
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
+from powerdive.audio import read_wav
+from powerdive.audio.sources import resample
+from powerdive.audio.utterance import clean_transcript, heard_speech, is_stop
+from powerdive.config import Config
+from powerdive.providers.fake import FakeProvider
 
 from brain_host import as_brain_host
 from test_voice_local import offline, whisper  # noqa: F401  (fixtures)
@@ -81,7 +81,7 @@ def test_noise_tags_are_not_a_request():
         "STOP!",
         "Stop, stop.",
         "please stop",
-        "Freefall, stop.",
+        "Powerdive, stop.",
         "stop it",
         "Cancel.",
         "never mind",
@@ -148,7 +148,10 @@ class Client:
                     asyncio.create_task(self.ack(ev["data"]["cmds"]))
 
     async def ack(self, cmds):
+        from PIL import Image
         from websockets.exceptions import ConnectionClosed
+
+        from powerdive.server.session import HEADER
 
         self.lines += [c["line"] for c in cmds]
         await self.hold.wait()
@@ -156,11 +159,16 @@ class Client:
             await self.send(
                 "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True, error="") for c in cmds]
             )
+            self._seq = getattr(self, "_seq", 1) + 1
+            buf = io.BytesIO()
+            shade = (self._seq * 37) % 250
+            Image.new("RGB", (320, 200), (shade, shade, 255)).save(buf, "JPEG")
+            await self.ws.send(HEADER.pack(1, 1.0 + self._seq * 0.1, self._seq) + buf.getvalue())
         except ConnectionClosed:
             pass
 
     async def speak(self, name):
-        from freefall.server.session import HEADER
+        from powerdive.server.session import HEADER
 
         pcm = pcm24(name)
         step = int(24000 * 0.04) * 2
@@ -200,11 +208,11 @@ def wire(cfg, body, monkeypatch):
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve
 
-    from freefall.server import Hub
-    from freefall.server.session import HEADER
+    from powerdive.server import Hub
+    from powerdive.server.session import HEADER
 
-    planner = FakeProvider("scripted", SCRIPT)
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_a, **_k: planner)
+    planner = FakeProvider("scripted", [FIRST + "\n", 'type "hello"\nsay "I typed hello"\ndone "typed hello"\n'])
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_a, **_k: planner)
     buf = io.BytesIO()
     Image.new("RGB", (320, 200), "white").save(buf, "JPEG")
 
@@ -330,7 +338,7 @@ def test_noise_starts_nothing_and_the_session_still_answers(name, offline, whisp
 
 def test_a_very_fast_speaker_does_not_crash_the_session(offline, whisper, monkeypatch):  # noqa: F811
     """Check 5: whisper mishears a 480 wpm request; it is planned like any
-    other request (push to talk is addressed to Freefall) and nothing breaks."""
+    other request (push to talk is addressed to Powerdive) and nothing breaks."""
     as_brain_host(monkeypatch, "macos")
     whisper.text = RECORDED["en_fast"]
 
@@ -349,7 +357,7 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
     the audio goes to OpenAI (doctor, before anything is sent), reports
     voice_local false, and transcribes each request with one call."""
     as_brain_host(monkeypatch, "macos")
-    from freefall.cli import voice_check
+    from powerdive.cli import voice_check
 
     posts = []
 
@@ -358,7 +366,7 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
         return httpx.Response(200, json={"text": RECORDED["en_open_type"]})
 
     monkeypatch.setattr(
-        "freefall.audio.stt.client", lambda base_url="": httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        "powerdive.audio.stt.client", lambda base_url="": httpx.AsyncClient(transport=httpx.MockTransport(handler))
     )
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-0000000000000000")
     cfg = Config(provider="fake:scripted", decider="local", stt="openai:gpt-4o-mini-transcribe", stt_language="en")

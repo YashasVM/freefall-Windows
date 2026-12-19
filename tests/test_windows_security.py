@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from private_files import assert_private, grant_everyone
 
-from freefall.providers import chatgpt
-from freefall.storage import private_directory
-from freefall.tasks import TaskStore
+from powerdive.providers import chatgpt
+from powerdive.storage import private_directory
+from powerdive.tasks import TaskStore
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs and native executable validation")
 
@@ -31,7 +31,7 @@ def test_npm_payload_wins_over_shell_wrappers_and_path(tmp_path):
     for suffix in ("cmd", "ps1", "bat", "exe"):
         script = npm / f"codex.{suffix}"
         script.write_text("echo invalid")
-        assert chatgpt.find_codex(env={**env, "FREEFALL_CODEX_BIN": str(script)}, home=tmp_path) is None
+        assert chatgpt.find_codex(env={**env, "POWERDIVE_CODEX_BIN": str(script)}, home=tmp_path) is None
     assert chatgpt.trusted_executable(f"{payload}:alternative.exe") is None
     assert chatgpt.trusted_executable(r"\\server\share\codex.exe") is None
     assert chatgpt.trusted_executable(r"\\?\C:\bin\codex.exe") is None

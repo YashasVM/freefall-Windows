@@ -1,8 +1,8 @@
-# Freefall Windows port plan
+# Powerdive port plan
 
 Status: architecture audited; implementation plan, not a completed desktop port.
-Baseline: upstream `walidboulanouar/freefall` commit `736c837` (0.2.0).
-Repository: https://github.com/YashasVM/freefall-Windows
+Baseline: upstream `YashasVM/powerdive` commit `736c837` (0.2.0).
+Repository: https://github.com/YashasVM/powerdive
 Audit date: 2026-12-16.
 
 ## What we are building
@@ -21,10 +21,10 @@ which alone does not establish compatibility of the entire application.
 ## How the existing system works
 
 1. The client captures timestamped frames and accessibility elements. The brain
-   receives these over a loopback WebSocket using `protocol/freefall-protocol.v1.json`.
+   receives these over a loopback WebSocket using `protocol/powerdive-protocol.v1.json`.
 2. Text, microphone transcripts or a realtime provider supply the user's request.
-3. Common commands use `src/freefall/instant.py` without a planner request.
-4. `src/freefall/brain/loop.py` streams model output into commands. A complete line
+3. Common commands use `src/powerdive/instant.py` without a planner request.
+4. `src/powerdive/brain/loop.py` streams model output into commands. A complete line
    can execute while the model is still generating subsequent lines.
 5. A separate decision backend answers short questions. Local safety rules remain
    in force; generated actions pass through the safety gate and client mode checks.
@@ -33,7 +33,7 @@ which alone does not establish compatibility of the entire application.
 
 Speed comes from streaming, overlapping work, frame filtering, warm connections,
 instant commands and small decision requests. It does not require one proprietary
-macOS-only Freefall model. Preserve these paths and measure each stage separately.
+macOS-only Powerdive model. Preserve these paths and measure each stage separately.
 
 ## Windows architecture decision
 
@@ -48,7 +48,7 @@ Proposed layout:
 clients/windows-desktop/   local UI, Tauri host, settings and lifecycle
 clients/windows/           Windows capture, UIA, input and native overlays/audio
 clients/core/              shared session, protocol, consent and cancellation
-src/freefall/              planner, decider, voice engines, safety and history
+src/powerdive/              planner, decider, voice engines, safety and history
 benchmarks/                reproducible measurements and comparison contracts
 ```
 
@@ -118,9 +118,9 @@ Record reproducible build commands, tool versions and benchmark artifacts. Audit
 the Windows skips in `tests/conftest.py`; each needs a fix or a documented unsupported
 capability. Add a PowerShell developer entry point instead of requiring POSIX Make.
 
-Observed here: `cargo check --manifest-path clients/Cargo.toml -p freefall-windows
+Observed here: `cargo check --manifest-path clients/Cargo.toml -p powerdive-windows
 --locked` passed. `cargo test --manifest-path clients/Cargo.toml -p
-freefall-client-core -p freefall-windows --lib --locked` passed 68 tests (24 + 44).
+powerdive-client-core -p powerdive-windows --lib --locked` passed 68 tests (24 + 44).
 These are not proof of working real-desktop capture, full input injection or MSI.
 
 ### 1. Harden and validate the Windows engine
@@ -197,7 +197,7 @@ state. Compare upstream and port with the same model/settings and task fixtures.
 
 The benchmark work added alongside this plan supplies an offline baseline runner,
 a common task manifest and validated trial comparison tooling. Real Skydive and
-macOS Freefall runs remain pending access to those applications and a Mac. Published
+macOS Powerdive runs remain pending access to those applications and a Mac. Published
 claims are context only; they are not measurements taken on this machine.
 
 Preserve first-run JSON results as the baseline. Set performance regression limits
@@ -215,7 +215,7 @@ their validation gates. Commit and push each coherent tested increment for backu
 ## References
 
 - Local sources: `clients/windows/README.md`, `clients/core/src/session.rs`,
-  `clients/core/src/runner.rs`, `src/freefall/server/session.py`, `app/Sources/`,
+  `clients/core/src/runner.rs`, `src/powerdive/server/session.py`, `app/Sources/`,
   `tests/conftest.py`, and `clients/windows/packaging/`.
 - [Tauri architecture](https://v2.tauri.app/start/) and
   [Windows distribution](https://v2.tauri.app/distribute/windows-installer/).

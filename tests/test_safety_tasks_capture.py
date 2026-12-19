@@ -6,14 +6,14 @@ from brain_host import as_brain_host
 from private_files import assert_private
 from PIL import Image
 
-from freefall.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
-from freefall.capture.ring import FrameRing
-from freefall.commands import parse_line, quote
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.tasks import TaskStore
-from freefall.types import Frame
+from powerdive.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
+from powerdive.capture.ring import FrameRing
+from powerdive.commands import parse_line, quote
+from powerdive.decide.fake import FakeDecider
+from powerdive.safety.gate import SafetyGate
+from powerdive.safety.killswitch import KillSwitch
+from powerdive.tasks import TaskStore
+from powerdive.types import Frame
 
 
 def run(coro):
@@ -86,10 +86,9 @@ def test_only_irreversible_actions_ask():
         assert run(local.check(parse_line(line), None, "Task: send Bob the report")).action == "confirm", line
     for line in ('type "hello"', "click 10 10"):
         assert run(local.check(parse_line(line), None, "Task: tidy the desktop")).action == "allow", line
-    # Return, or typed text with a space, with no named focus asks in any
-    # task: it may press a Send button (tests/test_gate_bypasses.py and
-    # tests/test_gate_round3.py cover the named cases).
-    for line in ("press return", 'type "hello there"'):
+    # Return, or bare/leading space, with no named focus asks in any
+    # task: it may press a Send button (internal spaces in normal prose run).
+    for line in ("press return", 'type " "'):
         v = run(local.check(parse_line(line), None, "Task: tidy the desktop"))
         assert v.action == "confirm" and v.reason == "the focused element is unknown", line
     for line in ('type "my password is hunter2"', 'type "pay now"', 'type "delete everything"', 'type "send it"'):
@@ -211,8 +210,8 @@ def test_ordinary_text_about_curl_and_shells_is_not_denied(platform, text):
 def test_downloaded_script_check_stays_fast_at_the_type_cap():
     # The deny check runs on every typed text up to MAX_TYPE_CHARS; inputs
     # built to make the scans restart from many places stay well under 50 ms.
-    from freefall.commands import MAX_TYPE_CHARS
-    from freefall.safety.gate import DENY_TEXT, normalize_for_deny
+    from powerdive.commands import MAX_TYPE_CHARS
+    from powerdive.safety.gate import DENY_TEXT, normalize_for_deny
 
     for unit in ("curl|&", "curl| a/", ". ", "sh$(", "sh <(", "sh =(", "eval `", "curl x | env ", "sh "):
         text = (unit * MAX_TYPE_CHARS)[:MAX_TYPE_CHARS]
@@ -288,8 +287,8 @@ def test_task_store(tmp_path):
 
 
 def test_run_logs_are_owner_only(tmp_path):
-    from freefall.clock import SessionClock
-    from freefall.telemetry import Telemetry, read_run
+    from powerdive.clock import SessionClock
+    from powerdive.telemetry import Telemetry, read_run
 
     t = Telemetry(tmp_path / "runs", SessionClock())
     t.event("x", text="typed secret")

@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     sync::{Condvar, Mutex, MutexGuard, OnceLock},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 use windows::{
@@ -98,10 +98,24 @@ impl Player {
             let generation = queue.generation;
             let text = queue.waiting.pop_front().unwrap();
             drop(queue);
+            {
+                let mut replies = recent();
+                if replies.len() == 5 {
+                    replies.pop_front();
+                }
+                replies.push_back(Playback {
+                    text: text.clone(),
+                    start: Instant::now(),
+                    end: None,
+                });
+            }
             let _ = app.emit_to("main", "playback", "speaking");
             // A fresh voice follows device changes and lets a later reply
             // recover if the audio service was unavailable.
             let result = self.render(&text, generation);
+            if let Some(reply) = recent().back_mut() {
+                reply.end = Some(Instant::now());
+            }
             if result.is_err() {
                 let mut queue = self.lock();
                 if queue.generation == generation {
@@ -154,13 +168,84 @@ impl Player {
     }
 }
 
+struct Playback {
+    text: Zeroizing<String>,
+    start: Instant,
+    end: Option<Instant>,
+}
+
+static RECENT: Mutex<VecDeque<Playback>> = Mutex::new(VecDeque::new());
+
+fn recent() -> MutexGuard<'static, VecDeque<Playback>> {
+    RECENT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn gated() -> bool {
+    recent()
+        .back()
+        .is_some_and(|p| p.end.is_none_or(|end| end.elapsed() < Duration::from_millis(350)))
+}
+
+pub fn likely_echo(text: &str, start: Instant, end: Instant) -> bool {
+    let replies: Vec<_> = recent()
+        .iter()
+        .filter(|p| p.start <= end && p.end.is_none_or(|t| start <= t + Duration::from_secs(2)))
+        .map(|p| p.text.clone())
+        .collect();
+    replies.iter().any(|reply| echo_matches(reply, text))
+}
+
+fn echo_matches(reply: &str, text: &str) -> bool {
+    // Scattered word overlap dropped legitimate follow-ups such as
+    // "click the second link" after "Tetris is the second link".
+    let words = |s: &str| {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let spoken = words(reply);
+    let heard = words(text);
+    if heard.len() < 2 || spoken.len() < 2 {
+        return false;
+    }
+    // Minimum token edit distance to any substring. Short phrases need
+    // exact words so "click the second link" remains a genuine follow-up.
+    let allowed = if heard.len() < 5 { 0 } else { heard.len() / 4 };
+    let mut row: Vec<_> = (0..=heard.len()).collect();
+    for word in spoken {
+        let mut diagonal = 0;
+        for (i, token) in heard.iter().enumerate() {
+            let old = row[i + 1];
+            row[i + 1] = (diagonal + usize::from(*token != word)).min(1 + row[i].min(old));
+            diagonal = old;
+        }
+        if row[heard.len()] <= allowed {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn action_after_answer_is_not_echo() {
+    assert!(!echo_matches("Tetris is the second link.", "Click the second link"));
+    assert!(echo_matches("Tetris is the second link.", "is the SECOND link!"));
+    assert!(!echo_matches("closing", "close"));
+    assert!(!echo_matches("say cancel", "cancel"));
+    assert!(echo_matches(
+        "Review the action in Powerdive, or say cancel.",
+        "review the action in free fall or say cancel"
+    ));
+}
+
 static PLAYER: OnceLock<Player> = OnceLock::new();
 
 pub fn setup(app: AppHandle, enabled: bool) -> Result<(), String> {
     let player = PLAYER.get_or_init(Player::default);
     player.lock().enabled = enabled;
     thread::Builder::new()
-        .name("freefall-speech".into())
+        .name("powerdive-speech".into())
         .spawn(move || player.play(&app))
         .map(|_| ())
         .map_err(|_| UNAVAILABLE.to_owned())
@@ -199,6 +284,19 @@ pub fn silence() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn echo_uses_capture_time_even_if_decode_took_ten_seconds() {
+        let end = Instant::now() - Duration::from_secs(10);
+        recent().push_back(Playback {
+            text: Zeroizing::new("Review the action in Powerdive or say cancel".into()),
+            start: end - Duration::from_secs(3),
+            end: Some(end),
+        });
+        assert!(likely_echo("review the action in free fall or say cancel", end, end));
+        assert!(!likely_echo("say cancel", Instant::now(), Instant::now()));
+        recent().clear();
+    }
 
     #[test]
     fn cancellation_during_a_reply_purges_it_and_blocks_stale_work() {

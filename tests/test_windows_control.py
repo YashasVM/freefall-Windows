@@ -12,9 +12,9 @@ import sys
 
 import pytest
 
-from freefall import server
-from freefall.config import Config
-from freefall.mcp import Bridge
+from powerdive import server
+from powerdive.config import Config
+from powerdive.mcp import Bridge
 
 
 async def ask(port, payload):
@@ -81,7 +81,7 @@ def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
         task = asyncio.create_task(server.serve("127.0.0.1", 0, cfg, ready=ready.set_result))
         try:
             port = await asyncio.wait_for(ready, 5)
-            monkeypatch.setenv("FREEFALL_PORT", str(port))
+            monkeypatch.setenv("POWERDIVE_PORT", str(port))
             control = server.socket_path(port)
             assert_private(control.parent)
             assert_private(control)
@@ -93,7 +93,7 @@ def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
             assert isinstance(await bridge.call("tasks"), list)
             await bridge.close()
             async with connect(f"ws://127.0.0.1:{port}/v1/session", proxy=None) as ws:
-                await send(ws, "session.create", mode="dry-run", modes=["dry-run"])
+                await send(ws, "session.create", token=endpoint["token"], mode="dry-run", modes=["dry-run"])
                 await until(ws, "session.created", provider="fake:demo", decider="local")
                 await ws.send(frame())
                 await send(ws, "input.text.append", text="run the demo")

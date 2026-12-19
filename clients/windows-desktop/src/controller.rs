@@ -3,9 +3,10 @@ use crate::{
     brain::Brain,
     library::{self, Routine},
     settings::{Provider, Settings},
+    training::Turn,
 };
-use freefall_client_core::protocol::ConfirmRequest;
-use freefall_windows::desktop::{self, App, Config, Event, Mode, Scope, Session};
+use powerdive_client_core::protocol::ConfirmRequest;
+use powerdive_windows::desktop::{self, App, Config, Event, Mode, Scope, Session};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -42,12 +43,30 @@ pub struct Consent {
     pub routine: Option<Routine>,
 }
 
+pub fn desktop_label(display: u32) -> Result<String, String> {
+    let layout = powerdive_windows::win::capture::display_layout();
+    match display {
+        1 => Ok("Primary desktop".into()),
+        desktop::ALL_DISPLAYS if layout.len() > 1 => Ok("All displays".into()),
+        n if n > 1 && n as usize <= layout.len() => {
+            let [x, y, r, b] = layout[n as usize - 1].0;
+            Ok(format!("Display {n} · {}×{} at ({x}, {y})", r - x, b - y))
+        }
+        _ => Err("Display unavailable. Refresh the desktop selection.".into()),
+    }
+}
+
+pub fn desktop_scope(label: &str) -> bool {
+    matches!(label, "Primary desktop" | "All displays") || label.starts_with("Display ")
+}
+
 struct Pending {
     review: Consent,
     scope: Scope,
     settings: Settings,
     expires: Instant,
     drive_consent: Option<desktop::DriveConsent>,
+    typed_desktop: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -86,10 +105,25 @@ impl Confirmation {
 
 #[derive(Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Performance {
+    pub session: Option<String>,
+    pub observation: powerdive_client_core::session::CaptureMetrics,
+    pub warm: bool,
+    pub worker_ms: u64,
+    pub ready_ms: u64,
+    pub first_result_ms: Option<u64>,
+    pub total_ms: u64,
+    pub stop_to_join_ms: Option<u64>,
+}
+
+#[derive(Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct View {
+    pub performance: Performance,
     pub revision: u32,
     pub active: bool,
     pub sharing: bool,
+    pub listening: bool,
     pub review: Option<Consent>,
     pub status: String,
     pub replies: Vec<String>,
@@ -107,11 +141,18 @@ struct Active {
     session: Option<Session>,
     brain: Option<Brain>,
     accepted: bool,
+    stop_requested: Option<Instant>,
 }
+
+type Prepared = mpsc::Receiver<Result<(Brain, crate::brain::Pipe), String>>;
 
 #[derive(Default)]
 pub struct State {
     pub library_busy: bool,
+    pub listening: Option<Arc<AtomicBool>>,
+    pub automatic: bool,
+    pub live_display: Option<(u32, powerdive_windows::win::capture::DisplayLayout)>,
+    prepared: Option<Prepared>,
     pub settings: Settings,
     pub dir: PathBuf,
     pub startup_warning: Option<String>,
@@ -136,6 +177,7 @@ impl State {
 
     pub fn snapshot(&self) -> View {
         let mut view = self.view.clone();
+        view.listening = self.listening.is_some();
         if let Some(c) = &mut view.confirmation {
             c.remaining_ms = c.expires.saturating_duration_since(Instant::now()).as_millis() as u64;
         }
@@ -143,7 +185,7 @@ impl State {
     }
 
     pub fn idle(&mut self) -> Result<(), String> {
-        if self.active.is_some() || self.voice.is_some() || self.library_busy {
+        if self.listening.is_some() || self.active.is_some() || self.voice.is_some() || self.library_busy {
             return Err(BUSY.into());
         }
         self.pending = None;
@@ -175,6 +217,39 @@ impl State {
         self.review(target, mode, text, None)
     }
 
+    pub fn restricted_task(&mut self, target: &str, text: String, ids: Vec<String>) -> Result<Consent, String> {
+        self.idle()?;
+        if ids.is_empty() || ids.len() > 32 {
+            return Err("Select 1 to 32 visible apps.".into());
+        }
+        let apps = ids
+            .iter()
+            .map(|id| {
+                self.apps
+                    .iter()
+                    .find(|(choice, _)| choice.id == *id)
+                    .map(|(_, app)| app.clone())
+                    .ok_or("Refresh the list and select the apps again.")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let names = apps
+            .iter()
+            .map(|a| format!("{} (PID {})", a.name, a.pid))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.prepare(target, Mode::Drive, text)?;
+        let mut pending = self.pending.take().ok_or(REVIEW_EXPIRED)?;
+        pending
+            .drive_consent
+            .as_mut()
+            .ok_or("Choose a desktop task.")?
+            .restrict_to(apps)?;
+        pending.review.disclosure.push_str(&format!(" Direct input targets are limited to {names}. Other windows on the selected display remain visible to the model."));
+        let review = pending.review.clone();
+        self.pending = Some(pending);
+        Ok(review)
+    }
+
     pub fn review(
         &mut self,
         target: &str,
@@ -186,6 +261,12 @@ impl State {
         if text.trim().is_empty() || text.chars().count() > 4000 || text.contains('\0') {
             return Err("Enter a request of 1 to 4,000 characters.".into());
         }
+        let display = if target == "primary-desktop" {
+            Some(1)
+        } else {
+            target.strip_prefix("desktop:").and_then(|id| id.parse::<u32>().ok())
+        };
+        let typed_desktop = display.is_some() && mode == Mode::Drive && routine.is_none();
         let demo = target == "demo";
         let settings = if demo {
             let mut offline = Settings::default();
@@ -198,7 +279,10 @@ impl State {
         if settings.provider == Provider::Fake && mode != Mode::DryRun {
             return Err("The scripted demo only runs in Dry run. Select a model in Settings.".into());
         }
-        let (scope, label) = if demo {
+        let (scope, label) = if typed_desktop {
+            let display = display.unwrap();
+            (Scope::FullScreen { display }, desktop_label(display)?)
+        } else if demo {
             (Scope::Demo, "Sample workspace".to_owned())
         } else {
             let (_, app) = self
@@ -208,7 +292,16 @@ impl State {
                 .ok_or("Choose a visible app. Refresh if it has been restarted.")?;
             (Scope::Private(app.clone()), format!("{} · PID {}", app.name, app.pid))
         };
-        let mut disclosure = if demo {
+        let mut disclosure = if typed_desktop {
+            let area = if display == Some(1) {
+                "the entire primary display"
+            } else {
+                label.as_str()
+            };
+            format!(
+                "Powerdive will share your request, screenshots of {area} including private windows, and visible foreground accessibility text with the selected model. It can move your mouse, click and type across apps for this request. Flagged actions pause for review. Your microphone stays off."
+            )
+        } else if demo {
             "Only the built-in sample and your request go to the offline planner. It follows a fixed script. Your windows and controls stay untouched.".to_owned()
         } else {
             let destination = match settings.provider {
@@ -228,7 +321,7 @@ impl State {
                 _ => "Dry run sends no input.",
             };
             format!(
-                "Freefall shares screenshots of this app’s visible windows on one display, accessibility text and your request with {destination}. Screenshots can include sensitive information. {action}"
+                "Powerdive shares screenshots of this app’s visible windows on one display, accessibility text and your request with {destination}. Screenshots can include sensitive information. {action}"
             )
         };
         if let Some(saved) = &routine {
@@ -241,6 +334,11 @@ impl State {
             }
             disclosure.push_str(
                 " If a saved step cannot be matched, the planner may take over to finish the original request.",
+            );
+        }
+        if matches!(mode, Mode::Drive | Mode::Background) {
+            disclosure.push_str(
+                " The selected model may receive a fresh screenshot to check the result, including after saved steps.",
             );
         }
         if settings.privacy.notes {
@@ -271,9 +369,103 @@ impl State {
             scope,
             settings,
             expires: Instant::now() + Duration::from_secs(120),
-            drive_consent: None,
+            drive_consent: display
+                .filter(|_| typed_desktop)
+                .map(desktop::DriveConsent::for_display),
+            typed_desktop,
         });
         Ok(review)
+    }
+
+    // Each child still receives just one task. Start the restricted Codex
+    // handshake during idle time without starting a capture session.
+    pub fn prime(&mut self) {
+        let Some(session) = self.listening.clone() else { return };
+        if self.settings.provider != Provider::Chatgpt
+            || self.settings.privacy.recent
+            || self.settings.privacy.memory
+            || session.load(Ordering::Acquire)
+            || self.prepared.is_some()
+        {
+            return;
+        }
+        let settings = self.settings.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        if thread::Builder::new()
+            .name("powerdive-warm".into())
+            .spawn(move || {
+                let _ = tx.send(Brain::start(&settings, None, session));
+            })
+            .is_ok()
+        {
+            self.prepared = Some(rx);
+        }
+    }
+
+    pub fn end_listening(&mut self) {
+        self.automatic = false;
+        self.live_display = None;
+        if let Some(session) = self.listening.take() {
+            session.store(true, Ordering::Release);
+        }
+        self.prepared = None;
+        self.stop();
+    }
+
+    // Only the microphone worker holds this identity. Typed desktop requests
+    // use a separate immutable task review and require an explicit Drive start.
+    #[cfg(test)]
+    pub fn utterance(&mut self, session: &Arc<AtomicBool>, text: String) -> Result<u32, String> {
+        self.spoken_task(session, text, None)
+    }
+
+    pub fn spoken_task(
+        &mut self,
+        session: &Arc<AtomicBool>,
+        text: String,
+        guide: Option<desktop::App>,
+    ) -> Result<u32, String> {
+        if !self.listening.as_ref().is_some_and(|id| Arc::ptr_eq(id, session))
+            || session.load(Ordering::Acquire)
+            || self.active.is_some()
+            || self.settings.provider == Provider::Fake
+            || text.trim().is_empty()
+            || text.chars().count() > 4000
+            || text.contains('\0')
+        {
+            return Err("Desktop voice session is unavailable.".into());
+        }
+        let display = match &self.live_display {
+            Some((id, layout)) if *layout == powerdive_windows::win::capture::display_layout() => *id,
+            Some(_) => return Err("Display layout changed. Restart listening.".into()),
+            None => 1,
+        };
+        let label = desktop_label(display)?;
+        self.serial += 1;
+        self.pending = Some(Pending {
+            review: Consent {
+                id: self.serial,
+                scope: guide.as_ref().map(|app| app.name.clone()).unwrap_or(label),
+                provider: self.settings.spec(),
+                mode: if guide.is_some() { Mode::Guide } else { Mode::Drive },
+                text,
+                disclosure: "Hands-free desktop session".into(),
+                demo: false,
+                routine: None,
+            },
+            scope: guide.map(Scope::Private).unwrap_or(Scope::FullScreen { display }),
+            settings: self.settings.clone(),
+            expires: Instant::now() + Duration::from_secs(5),
+            drive_consent: None,
+            typed_desktop: false,
+        });
+        Ok(self.serial)
+    }
+
+    pub fn pending_desktop(&self, id: u32) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.typed_desktop && p.review.id == id)
     }
 
     fn begin(&mut self, id: u32, drive: bool) -> Result<(Pending, Arc<AtomicBool>), String> {
@@ -286,6 +478,13 @@ impl State {
             .filter(|p| p.review.id == id && p.expires > Instant::now())
             .ok_or(REVIEW_EXPIRED)?;
         match (&pending.scope, pending.review.mode, drive) {
+            (Scope::FullScreen { display }, Mode::Drive, true)
+                if pending.typed_desktop || self.listening.as_ref().is_some_and(|s| !s.load(Ordering::Acquire)) =>
+            {
+                if !pending.typed_desktop {
+                    pending.drive_consent = Some(desktop::DriveConsent::for_display(*display));
+                }
+            }
             (Scope::Private(app), Mode::Drive, true) => {
                 pending.drive_consent = Some(desktop::DriveConsent::for_app(app.clone()));
             }
@@ -298,6 +497,7 @@ impl State {
             session: None,
             brain: None,
             accepted: false,
+            stop_requested: None,
             stop: stop.clone(),
         });
         self.view = View {
@@ -358,7 +558,8 @@ impl State {
         if let Some(voice) = &self.voice {
             voice.cancel();
         }
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
+            active.stop_requested.get_or_insert_with(Instant::now);
             active.stop.store(true, Ordering::Release);
             if let Some(session) = &active.session {
                 session.stop();
@@ -410,25 +611,57 @@ impl Controller {
     }
 
     pub fn start(&self, id: u32, drive: bool, publish: Publish) -> Result<View, String> {
-        let (request, stop) = self.lock().begin(id, drive)?;
+        self.start_recorded(id, drive, publish, None)
+    }
+
+    pub fn start_recorded(&self, id: u32, drive: bool, publish: Publish, mut turn: Option<Turn>) -> Result<View, String> {
+        let (request, stop) = self.lock().begin(id, drive).inspect_err(|_| {
+            if let Some(turn) = &mut turn {
+                turn.outcome("task setup failed");
+            }
+        })?;
         let owner = self.clone();
         let spawned = thread::Builder::new()
-            .name("freefall-supervisor".into())
+            .name("powerdive-supervisor".into())
             .spawn(move || {
+                let began = Instant::now();
                 let history = request.settings.privacy.history;
                 let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.run(request, &stop, &publish)))
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.run(request, &stop, &publish, turn.as_mut())))
                         .unwrap_or_else(|_| Err("The task worker stopped unexpectedly.".into()));
                 let session = owner.lock().active.as_mut().and_then(|a| a.session.take());
                 if let Some(session) = session {
                     session.stop();
+                    owner.lock().view.performance.observation = session.metrics();
                     let _ = session.join();
                 }
-                let brain = owner.lock().active.as_mut().and_then(|a| a.brain.take());
+                let brain = {
+                    let mut state = owner.lock();
+                    state.view.performance.total_ms = began.elapsed().as_millis() as u64;
+                    state.view.performance.stop_to_join_ms = state
+                        .active
+                        .as_ref()
+                        .and_then(|a| a.stop_requested)
+                        .map(|t| t.elapsed().as_millis() as u64);
+                    state.active.as_mut().and_then(|a| a.brain.take())
+                };
                 drop(brain);
                 if !matches!(result, Ok("Completed")) || stop.load(Ordering::Acquire) {
                     crate::speech::stop();
                 }
+                if let Some(turn) = &mut turn {
+                    let failed = owner.lock().view.failed;
+                    turn.outcome(if stop.load(Ordering::Acquire) || matches!(result, Ok("Stopped")) {
+                        "stopped"
+                    } else if result.is_err() {
+                        "task failed or could not be verified"
+                    } else if failed > 0 {
+                        "planner ended with action failures"
+                    } else {
+                        "planner ended turn"
+                    });
+                }
+                drop(turn);
                 let (mut final_view, saving) = {
                     let mut state = owner.lock();
                     let save = history && state.active.as_ref().is_some_and(|a| a.accepted);
@@ -473,6 +706,7 @@ impl Controller {
                 {
                     let mut state = owner.lock();
                     state.active = None;
+                    state.prime();
                     final_view.revision = state.view.revision + 1;
                     state.view = final_view.clone();
                 }
@@ -487,8 +721,32 @@ impl Controller {
         Ok(self.lock().snapshot())
     }
 
-    fn run(&self, request: Pending, stop: &Arc<AtomicBool>, publish: &Publish) -> Result<&'static str, String> {
-        let (brain, transport) = Brain::start(&request.settings, request.review.routine.as_ref(), stop.clone())?;
+    fn run(&self, request: Pending, stop: &Arc<AtomicBool>, publish: &Publish, mut turn: Option<&mut Turn>) -> Result<&'static str, String> {
+        let start = Instant::now();
+        let prepared = self
+            .lock()
+            .prepared
+            .take()
+            .filter(|_| matches!(request.scope, Scope::FullScreen { .. }));
+        let warm = prepared.is_some();
+        let (brain, transport) = if let Some(rx) = prepared {
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    return Ok("Stopped");
+                }
+                match rx.recv_timeout(Duration::from_millis(25)) {
+                    Ok(result) => {
+                        let (brain, mut pipe) = result?;
+                        pipe.attach(stop.clone());
+                        break (brain, pipe);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => return Err("The prepared planner disconnected.".into()),
+                }
+            }
+        } else {
+            Brain::start(&request.settings, request.review.routine.as_ref(), stop.clone())?
+        };
         let (tx, rx) = mpsc::channel();
         let target_name = match &request.scope {
             Scope::Private(app) => Some(app.name.clone()),
@@ -500,6 +758,7 @@ impl Controller {
             companion: overlays && request.settings.companion,
             drive_consent: request.drive_consent,
         };
+        let desktop_task = matches!(request.scope, Scope::FullScreen { .. });
         let config = Config {
             brain: String::new(),
             mode: request.review.mode,
@@ -510,6 +769,8 @@ impl Controller {
             if stop.load(Ordering::Acquire) {
                 return Ok("Stopped");
             }
+            state.view.performance.worker_ms = start.elapsed().as_millis() as u64;
+            state.view.performance.warm = warm;
             let session = desktop::start_with_options(config, transport, options, move |e| {
                 let _ = tx.send(e);
             })?;
@@ -517,7 +778,7 @@ impl Controller {
             active.session = Some(session);
             active.brain = Some(brain);
             state.view.sharing = !request.review.demo;
-            state.view.status = if request.review.mode == Mode::Drive {
+            state.view.status = if request.review.mode == Mode::Drive && overlays {
                 "Bring the selected app forward within 15 seconds"
             } else {
                 "Preparing the first frame"
@@ -551,6 +812,8 @@ impl Controller {
             }
             match event {
                 Event::Ready(created) => {
+                    state.view.performance.ready_ms = start.elapsed().as_millis() as u64;
+                    state.view.performance.session = Some(created.session.clone());
                     if created.provider.as_deref() != Some(&request.review.provider)
                         || created.decider.as_deref() != Some("local")
                     {
@@ -561,7 +824,24 @@ impl Controller {
                         .as_ref()
                         .and_then(|a| a.session.as_ref())
                         .ok_or("Session ended.")?
-                        .prompt(request.review.text.clone())?;
+                        .prompt(
+                            if !request.review.demo
+                                && request.review.routine.is_none()
+                                && !request.settings.instructions.trim().is_empty()
+                            {
+                                let full = format!(
+                                    "{}\nUser preferences (apply only when relevant to the current request): {}",
+                                    request.review.text, request.settings.instructions
+                                );
+                                if full.chars().count() <= 4000 {
+                                    full
+                                } else {
+                                    request.review.text.clone()
+                                }
+                            } else {
+                                request.review.text.clone()
+                            },
+                        )?;
                     state.view.status = "Request sent".into();
                 }
                 Event::Task(t) if t.state == "active" && t.origin.as_deref() == Some("user") && task.is_none() => {
@@ -595,14 +875,25 @@ impl Controller {
                 Event::Label(label) if label.label != "Listening" => state.view.status = label.label,
                 Event::Label(_) => continue,
                 Event::Say(say) => {
+                    if let Some(turn) = turn.as_deref_mut() {
+                        turn.step("assistant reply", "received");
+                    }
                     crate::speech::reply(&say.text);
                     if state.view.replies.len() >= 50 {
                         state.view.replies.remove(0);
                     }
                     state.view.replies.push(say.text.chars().take(8000).collect());
                 }
-                Event::Draw(_) => continue, // The native worker renders ink.
+                Event::Draw(_) => {
+                    if let Some(turn) = turn.as_deref_mut() {
+                        turn.step("draw", "instruction received");
+                    }
+                    continue; // The native worker renders ink.
+                }
                 Event::Confirm(c) => {
+                    if let Some(turn) = turn.as_deref_mut() {
+                        turn.step("confirmation", "requested");
+                    }
                     if !matches!(request.review.mode, Mode::Background | Mode::Drive) {
                         state
                             .active
@@ -610,16 +901,41 @@ impl Controller {
                             .and_then(|a| a.session.as_ref())
                             .ok_or("Session ended.")?
                             .confirm(c.confirm_id, false)?;
+                    } else if state.automatic
+                        && desktop_task
+                        && request.review.mode == Mode::Drive
+                        && state.listening.as_ref().is_some_and(|s| !s.load(Ordering::Acquire))
+                        && !stop.load(Ordering::Acquire)
+                    {
+                        let confirmation = Confirmation::new(c)?;
+                        state
+                            .active
+                            .as_ref()
+                            .and_then(|a| a.session.as_ref())
+                            .ok_or("Session ended.")?
+                            .confirm(confirmation.id, false)?;
+                        return Err("Unattended task stopped at an action requiring approval. Review the result before continuing.".into());
                     } else {
                         state.view.confirmation = Some(Confirmation::new(c)?);
                     }
                 }
                 Event::ConfirmClosed { confirm_id } => {
+                    if let Some(turn) = turn.as_deref_mut() {
+                        turn.step("confirmation", "closed");
+                    }
                     if state.view.confirmation.as_ref().is_some_and(|c| c.id == confirm_id) {
                         state.view.confirmation = None;
                     }
                 }
-                Event::Result { ok, .. } => {
+                Event::Result { ok, action, observation, .. } => {
+                    if let Some(turn) = turn.as_deref_mut() {
+                        turn.step(action, observation);
+                    }
+                    state
+                        .view
+                        .performance
+                        .first_result_ms
+                        .get_or_insert_with(|| start.elapsed().as_millis() as u64);
                     state.view.actions += 1;
                     if !ok {
                         state.view.failed += 1;

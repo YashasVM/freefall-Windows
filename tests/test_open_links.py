@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from freefall import instant
-from freefall.commands import Command, Rejected, parse_line, quote
-from freefall.safety.gate import SafetyGate
+from powerdive import instant
+from powerdive.commands import Command, Rejected, parse_line, quote
+from powerdive.safety.gate import SafetyGate
 from test_brain import make
 from test_instant import ack, client, send, until
 
@@ -91,3 +91,24 @@ def test_wire_opens_without_planner_and_refuses_unknown_scheme():
             await asyncio.wait_for(session.job, 2)
 
     asyncio.run(asyncio.wait_for(run(), 6))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        r"\\host\share",
+        "//host/share",
+        "../file",
+        "a/b",
+        r"a\b",
+        "test.exe",
+        "run.ps1",
+        "start.cmd",
+        "http://127.0.0.1",
+        "http://[::1]/",
+        "http://localhost.",
+        "https://169.254.169.254/latest",
+    ],
+)
+def test_local_or_executable_targets_are_refused(name):
+    assert isinstance(parse_line("open " + quote(name)), Rejected)

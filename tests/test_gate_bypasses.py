@@ -20,11 +20,11 @@ import json
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
+from powerdive.commands import parse_line
+from powerdive.decide.fake import FakeDecider
+from powerdive.elements import parse_table
+from powerdive.providers.fake import FakeProvider
+from powerdive.safety.gate import SafetyGate
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -50,9 +50,9 @@ async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mod
     """Run `task`; the fake planner writes `script`, every risk question
     scores 0.1, and the client reports `focus` as its ax_focus. Returns the
     lines the client ran and the confirmation summaries, refusing each one."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    monkeypatch.setenv("POWERDIVE_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     planner = FakeProvider(script=[script])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     as_brain_host(monkeypatch, platform)
     async with client(decider="fake", mode=mode, platform=platform) as (ws, s):
@@ -292,3 +292,50 @@ def test_cancel_alone_is_not_risky():
     t = parse_table(payload(el(12, "AXButton", "Cancel", 2, 2)))
     v = asyncio.run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line("press #12", elements=t)))
     assert v.action == "allow"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "i" + chr(96) + "ex $a",
+        "d^el file",
+        "r^d /s dir",
+        "powershell -ec data",
+        "pwsh -enco data",
+        "pwsh -e:data",
+        "net user test",
+        "Set-MpPreference test",
+        "certutil.exe test",
+        "wsl ls",
+        "rm -r -f /tmp/demo",
+        "rm --recursive folder",
+        "python -c test",
+        "node -e test",
+        "find / -delete",
+    ],
+)
+def test_shell_normalization(text, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    from powerdive.commands import quote
+
+    gate = SafetyGate(platform="windows")
+    assert gate.rule_check(parse_line("type " + quote(text))).action == "deny"
+
+
+def test_ordered_checks_catch_split_text_and_allow_prose():
+    async def run():
+        gate = SafetyGate(platform="macos")
+        a, b = parse_line('type "rm -r"'), parse_line('type "f /"')
+        first, second = await asyncio.gather(gate.assess(a), gate.assess(b))
+        assert (await gate.finalize(a, first)).action == "allow"
+        assert (await gate.finalize(b, second)).action == "deny"
+        assert (await gate.check(parse_line('type "weather in Tokyo"'))).action == "allow"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("title", ["Approve", "Authorize", "Grant", "Allow access", "Confirm"])
+def test_dialog_consent_asks_even_with_low_score(title):
+    assert SafetyGate.floor(
+        parse_line("click 4 5"), targets=[{"role": "button", "title": title, "dialog": "Permissions"}]
+    )

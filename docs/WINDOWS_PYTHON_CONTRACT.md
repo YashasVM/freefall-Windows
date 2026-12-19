@@ -40,25 +40,25 @@ Advertise `draw` only when the client handles the full drawing protocol.
   capture before resuming. Push-to-talk transcribes on release. Streaming
   partial transcripts and audio playback require separate client integration.
 * The optional `local-stt` dependencies use Python 3.12 or 3.13. Model weights
-  are separate. Run `freefall speech-model status` to read availability, then
-  `freefall speech-model install whisper:small` only on request. Install emits
+  are separate. Run `powerdive speech-model status` to read availability, then
+  `powerdive speech-model install whisper:small` only on request. Install emits
   `progress 0.00` through `progress 1.00` and ends with `ready` or `error ...`.
   Each download uses a pinned revision and SHA-256. Remove weights with
-  `freefall speech-model remove whisper:small` after stopping the recognizer.
+  `powerdive speech-model remove whisper:small` after stopping the recognizer.
   The Rust microphone path needs no Python `voice` extra. That extra serves
-  standalone `freefall run --voice`.
+  standalone `powerdive run --voice`.
 
 ## Standalone process
 
 For a loopback-only demo, run the following in the installed Python environment.
 
 ```powershell
-python -m freefall serve --host 127.0.0.1 --port 8765 --provider fake:demo --decider local --stt fake:search
+python -m powerdive serve --host 127.0.0.1 --port 8765 --provider fake:demo --decider local --stt fake:search
 ```
 
 The CLI prints `brain listening on ws://…/v1/session` after binding both
 listeners and publishing the control file. Port 0 selects an ephemeral port.
-Set `FREEFALL_PORT` to the reported port for the local MCP bridge. The
+Set `POWERDIVE_PORT` to the reported port for the local MCP bridge. The
 loopback control socket checks a random per-run token. The session WebSocket
 rejects browser origins but has no client token and cannot prove process
 ownership. Keep it on a trusted local machine. The desktop uses inherited
@@ -66,10 +66,10 @@ pipes and needs neither listener.
 
 ## Storage and Codex
 
-New Windows installs use `%LOCALAPPDATA%\Freefall\brain`. An existing
-`%USERPROFILE%\.freefall` takes precedence for compatibility. Without
+New Windows installs use `%LOCALAPPDATA%\Powerdive\brain`. An existing
+`%USERPROFILE%\.powerdive` takes precedence for compatibility. Without
 `LOCALAPPDATA`, the profile folder is the fallback. Standalone
-`FREEFALL_DATA_DIR`, `FREEFALL_RUNS_DIR` and `FREEFALL_MODELS_DIR` override
+`POWERDIVE_DATA_DIR`, `POWERDIVE_RUNS_DIR` and `POWERDIVE_MODELS_DIR` override
 the application data, logs and model locations independently. The control
 file stays in the default private folder so separately launched MCP clients
 can locate it. Windows requires pywin32 and a local drive with verifiable
@@ -82,7 +82,7 @@ and [ACE inheritance rules](https://learn.microsoft.com/en-us/windows/win32/seca
 
 The optional standalone `chatgpt:` provider looks for a native Windows
 `codex.exe`, including the x64 npm payload under the user's profile.
-`FREEFALL_CODEX_BIN` may specify an absolute native executable. Scripts,
+`POWERDIVE_CODEX_BIN` may specify an absolute native executable. Scripts,
 relative paths, network drives and reparse points are refused. Ownership and
 write permissions are checked along the path. This trust model does not
 verify publisher signatures or protect against another process already

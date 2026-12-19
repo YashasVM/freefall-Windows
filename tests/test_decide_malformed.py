@@ -11,8 +11,8 @@ import asyncio
 
 import pytest
 
-from freefall.decide.base import Question
-from freefall.decide.structured import StructuredDecider, answers
+from powerdive.decide.base import Question
+from powerdive.decide.structured import StructuredDecider, answers
 
 Q = Question("done", "predicate", "Is it done?")
 
@@ -67,3 +67,35 @@ def test_answers_rejects_malformed_rows_with_value_error(rows):
 def test_answers_keeps_a_valid_answer():
     (answer,) = answers([Q], [{"name": "done", "type": "predicate", "probability": 0.25}], "fixture", 0.0)
     assert answer.probability == 0.25
+
+
+def test_fences_and_fail_closed_errors():
+    from powerdive.decide.base import MalformedDecision
+    from powerdive.decide.jev import systemone_answers
+
+    assert decide('``` JSON\n{"answers":[{"name":"done","probability":0.2}]}\n```')[0].probability == 0.2
+    with pytest.raises(MalformedDecision):
+        decide("not JSON")
+    with pytest.raises(MalformedDecision):
+        systemone_answers([Q], {"answers": {"done": {"type": "noul"}}}, "test", 0)
+
+
+@pytest.mark.parametrize("body", [b"not json", b"{}", b'{"answers":null}'])
+def test_remote_deciders_fail_closed(monkeypatch, body):
+    import httpx
+
+    from powerdive.decide import openai_decisions
+    from powerdive.decide.base import MalformedDecision
+    from powerdive.decide.jev import JevDecider
+    from powerdive.providers import _http
+
+    async def run():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda _: client)
+            monkeypatch.setattr(openai_decisions, "client", lambda _: client)
+            for cls in (JevDecider, openai_decisions.OpenAIDecisions):
+                with pytest.raises(MalformedDecision):
+                    await cls(api_key="fixture").decide([Q])
+
+    asyncio.run(run())

@@ -26,6 +26,9 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    fn last_encode_us(&self) -> u64 {
+        0
+    }
     /// Fail closed when the session's physical display layout changed.
     fn validate_layout(&self) -> Result<(), String> {
         Ok(())
@@ -39,7 +42,32 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// Local only. Native handles never cross the wire.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Foreground {
+    pub owner: TargetBinding,
+    pub window: isize,
+    pub root: isize,
+    pub bounds: [i32; 4],
+}
+
 pub trait Accessibility {
+    fn supports_foreground(&self) -> bool {
+        false
+    }
+    fn foreground(&self, _region: [f64; 4]) -> Option<Foreground> {
+        None
+    }
+    /// Read this window only. Revalidate the live control and window in act.
+    fn foreground_tree(
+        &mut self,
+        _scope: Foreground,
+        _region: [f64; 4],
+        _frame: [u32; 2],
+    ) -> Result<Vec<AxNode>, String> {
+        Err("stale_target".into())
+    }
+
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.

@@ -199,3 +199,20 @@ test('missing runtime blocks downloads and dictation while local playback remain
   emit('playback', 'No Windows voice')
   expect(el('playback-error').textContent).toBe('No Windows voice')
 })
+
+test('Codex dictation discloses upload and works without local speech weights', async () => {
+  catalog.runtime = false
+  await open()
+  el('speech-model').value = 'codex:dictation'
+  el('speech-model').dispatchEvent(new Event('change'))
+  expect(el('model-status').textContent).toContain('OpenAI receives')
+  expect(el('install').hidden).toBe(true)
+  expect(el('uninstall').hidden).toBe(true)
+  expect(el('record').disabled).toBe(false)
+  el('record').click()
+  expect(api.invoke).toHaveBeenCalledWith('speech', {request:{action:'dictate',model:'codex:dictation',device:'saved'}})
+  progress({ phase: 'transcribing' })
+  expect(el('voice-status').textContent).toContain('OpenAI')
+  resolveDraft({text:'Open OBS'})
+  await vi.waitFor(() => expect(draft).toHaveBeenCalledWith('Open OBS'))
+})

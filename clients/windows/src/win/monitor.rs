@@ -5,17 +5,17 @@
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::{Decision, InputArbiter, StopToken, UserEvent};
+use powerdive_client_core::safety::{Decision, InputArbiter, StopToken, UserEvent, UserEventKind};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -23,7 +23,8 @@ use crate::hooks::{self, Pumped};
 // Low-level callbacks run on the installing thread. A retiring worker must
 // never forward stale events to the next session's monitor.
 struct Sink {
-    events: Sender<UserEvent>,
+    events: SyncSender<UserEvent>,
+    movement: SyncSender<UserEvent>,
     stop: StopToken,
     arbiter: InputArbiter,
     clicks: Option<std::sync::mpsc::SyncSender<Click>>,
@@ -49,7 +50,12 @@ fn forward(e: Option<UserEvent>) {
                 // even when the main session loop is busy.
                 sink.stop.stop();
             }
-            let _ = sink.events.send(e);
+            if e.kind == UserEventKind::MouseMove {
+                let _ = sink.movement.try_send(e);
+            } else if sink.events.try_send(e).is_err() {
+                // Losing non-motion events would compromise takeover detection.
+                sink.stop.stop();
+            }
         }
     });
 }
@@ -85,6 +91,8 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 
 pub struct Monitor {
     rx: Receiver<UserEvent>,
+    movement: Receiver<UserEvent>,
+    exit: StopToken,
     thread: u32,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -103,14 +111,18 @@ impl Monitor {
         stop: StopToken,
         clicks: Option<std::sync::mpsc::SyncSender<Click>>,
     ) -> Result<Monitor, String> {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(256);
+        let (movement_tx, movement) = sync_channel(16);
+        let exit = StopToken::default();
+        let quitting = exit.clone();
         now();
-        let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
+        let (ready_tx, ready_rx) = sync_channel::<Result<u32, String>>(0);
         let worker = std::thread::Builder::new()
-            .name("freefall-input-monitor".into())
+            .name("powerdive-input-monitor".into())
             .spawn(move || {
                 SINK.set(Some(Sink {
                     events: tx,
+                    movement: movement_tx,
                     stop: stop.clone(),
                     arbiter: InputArbiter::new(),
                     clicks,
@@ -137,8 +149,12 @@ impl Monitor {
                     let mut msg = MSG::default();
                     // Create the queue before the caller can request WM_QUIT.
                     let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                    if ready_tx.send(Ok(GetCurrentThreadId())).is_ok() {
-                        loop {
+                    // Periodic wakeup bounds teardown even if posting WM_QUIT fails.
+                    let timer = SetTimer(None, 0, 250, None);
+                    if timer == 0 {
+                        let _ = ready_tx.send(Err("monitor: cannot create shutdown timer".into()));
+                    } else if ready_tx.send(Ok(GetCurrentThreadId())).is_ok() {
+                        while quitting.check().is_ok() {
                             match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
                                 Pumped::Message => {
                                     let _ = TranslateMessage(&msg);
@@ -153,6 +169,9 @@ impl Monitor {
                             }
                         }
                     }
+                    if timer != 0 {
+                        let _ = KillTimer(None, timer);
+                    }
                     let _ = UnhookWindowsHookEx(kb);
                     let _ = UnhookWindowsHookEx(ms);
                 }
@@ -163,6 +182,8 @@ impl Monitor {
             .map_err(|_| "monitor: hook thread did not start")??;
         Ok(Monitor {
             rx,
+            movement,
+            exit,
             thread,
             worker: Some(worker),
         })
@@ -171,7 +192,9 @@ impl Monitor {
     /// Everything the user did since the last call. If the hook thread died,
     /// Esc twice can no longer be seen: report it as pressed (fail-safe).
     pub fn drain(&self) -> Vec<UserEvent> {
-        let mut events: Vec<UserEvent> = self.rx.try_iter().collect();
+        let mut events: Vec<UserEvent> = self.rx.try_iter().take(256).collect();
+        events.extend(self.movement.try_iter().take(16));
+        events.sort_by(|a, b| a.t.total_cmp(&b.t));
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             events.extend(hooks::hooks_lost(now()));
         }
@@ -182,11 +205,43 @@ impl Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         // SAFETY: the bound thread owns both hooks and its message queue.
-        if let Some(worker) = self.worker.take()
-            && (worker.is_finished()
-                || unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok())
-        {
+        self.exit.stop();
+        if let Some(worker) = self.worker.take() {
+            for _ in 0..10 {
+                if worker.is_finished()
+                    || unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = worker.join();
         }
     }
+}
+
+#[test]
+fn movement_flood_cannot_displace_clicks_or_escape() {
+    let (events, rx) = sync_channel(3);
+    let (movement, moves) = sync_channel(16);
+    let stop = StopToken::default();
+    SINK.set(Some(Sink {
+        events,
+        movement,
+        stop: stop.clone(),
+        arbiter: InputArbiter::new(),
+        clicks: None,
+    }));
+    let emit = |kind, t| forward(Some(UserEvent { kind, tag: 0, t }));
+    for i in 0..1000 {
+        emit(UserEventKind::MouseMove, i as f64 / 1000.);
+    }
+    emit(UserEventKind::MouseDown, 1.);
+    emit(UserEventKind::KeyDown { escape: true }, 1.1);
+    emit(UserEventKind::KeyDown { escape: true }, 1.2);
+    SINK.set(None);
+    assert_eq!(moves.try_iter().count(), 16);
+    assert_eq!(rx.try_recv().unwrap().kind, UserEventKind::MouseDown);
+    assert_eq!(rx.try_iter().count(), 2);
+    assert!(stop.stopped());
 }

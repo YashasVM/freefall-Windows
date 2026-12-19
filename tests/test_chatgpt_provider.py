@@ -13,19 +13,20 @@ import sys
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
 from ws_test_server import socket_dir, ws_connection
 from private_files import assert_private, grant_everyone
 
-from freefall.cli import _key_vendor, chatgpt_plan_check
-from freefall.config import Config
-from freefall.providers import chatgpt, get_provider
-from freefall.providers.base import Message, ProviderError
-from freefall.server import Hub
-from freefall.server.session import HEADER
-from freefall.types import Frame
+from powerdive.cli import _key_vendor, chatgpt_plan_check
+from powerdive.config import Config
+from powerdive.providers import chatgpt, get_provider
+from powerdive.providers.base import Message, ProviderError
+from powerdive.server import Hub
+from powerdive.server.session import HEADER
+from powerdive.types import Frame
 
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
@@ -43,7 +44,7 @@ def _ignore_real_codex_install(monkeypatch):
 
 @pytest.fixture(name="codex")
 def codex_launcher(tmp_path):
-    """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
+    """A `codex` executable that is the stub, plus its JSONL log. Powerdive gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
     exe = tmp_path / "bin" / "codex"
@@ -113,7 +114,7 @@ def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     # An explicit absolute path wins and must be a trusted executable file.
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=home) == str(exe)
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(tmp_path / "missing")), env={}, home=home) is None
-    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
+    assert chatgpt.find_codex(None, env={"POWERDIVE_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
 
 
 def unexpected_status(_):
@@ -129,7 +130,7 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
         monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
-    monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
+    monkeypatch.delenv("POWERDIVE_CODEX_BIN", raising=False)
 
     assert chatgpt.find_codex() is None
     assert chatgpt.trusted_executable(exe) is None
@@ -158,7 +159,7 @@ def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monk
     # A relative explicit choice is refused too, even though ./codex exists.
     assert chatgpt.find_codex(SimpleNamespace(codex_bin="codex"), env={}, home=nobody) is None
     assert chatgpt.find_codex(SimpleNamespace(codex_bin="./codex"), env={}, home=nobody) is None
-    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": "codex"}, home=nobody) is None
+    assert chatgpt.find_codex(None, env={"POWERDIVE_CODEX_BIN": "codex"}, home=nobody) is None
     # An absolute PATH folder that is not the current folder is fine.
     other = make_exe(tmp_path / "tools/codex")
     assert chatgpt.find_codex(None, env={"PATH": f".{sep}{other.parent}"}, home=nobody) == str(other)
@@ -166,18 +167,18 @@ def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monk
 
 
 def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypatch, capsys):
-    import freefall.config as config
+    import powerdive.config as config
 
     planted = make_exe(tmp_path / "repo/tools/codex")
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
     monkeypatch.chdir(tmp_path / "repo")
-    (tmp_path / "repo/freefall.toml").write_text(
+    (tmp_path / "repo/powerdive.toml").write_text(
         f'codex_bin = {json.dumps(str(planted))}\ncodex_effort = "medium"\n', encoding="utf-8"
     )
     cfg = config.load_config()
-    assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
+    assert cfg.codex_bin == "" and cfg.codex_effort == Config().codex_effort
     assert "codex_bin" in capsys.readouterr().err
-    assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
+    assert config.load_config(tmp_path / "repo/powerdive.toml").codex_bin == str(planted)  # explicit --config
 
 
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
@@ -243,7 +244,7 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     expected = "lookup skipped" if chatgpt.ownership_issue() else "not found"
     for path in [".", ""]:
         monkeypatch.setenv("PATH", path)
-        monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
+        monkeypatch.delenv("POWERDIVE_CODEX_BIN", raising=False)
         line, _ = chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status)
         assert expected in line
     assert not marker.exists()
@@ -418,7 +419,7 @@ def test_app_server_must_prove_no_mcp_server_is_on(codex, monkeypatch, mode, mat
 def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-codex-0000")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
-    monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENAI_API_KEY")
+    monkeypatch.setenv("POWERDIVE_APP_KEYS", "OPENAI_API_KEY")
     monkeypatch.setenv("PATH", f".:{codex.home}/bin:/usr/bin")
     collect(provider_for(codex))
     runs = [e for e in codex.entries() if "argv" in e]
@@ -434,7 +435,7 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     }
     assert kinds == {"features", "mcp", "app-server"}
     for e in runs:
-        assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "FREEFALL_APP_KEYS"} & set(e["env"]), e["argv"]
+        assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "POWERDIVE_APP_KEYS"} & set(e["env"]), e["argv"]
         assert all(os.path.isabs(d) for d in e["path"].split(os.pathsep)), e["path"]
         assert e["cwd"] in (str(Path.home().resolve()), str((codex.home / "data" / "chatgpt-workdir").resolve()))
 
@@ -525,7 +526,7 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
                 **note(
                     "item/tool/call",
                     callId="c",
-                    tool="freefall_commands",
+                    tool="powerdive_commands",
                     arguments={"lines": ["press cmd+t", 'done "ok"']},
                 ),
             }
@@ -542,7 +543,7 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     assert answer["result"]["success"] is True and answer["result"]["contentItems"][0]["type"] == "inputText"
     start = next(m for m in t.sent if m.get("method") == "thread/start")["params"]
     assert start["sandbox"] == "read-only" and start["approvalPolicy"] == "never" and start["ephemeral"] is True
-    assert [tool["name"] for tool in start["dynamicTools"]] == ["freefall_commands"]
+    assert [tool["name"] for tool in start["dynamicTools"]] == ["powerdive_commands"]
     init = next(m for m in t.sent if m.get("method") == "initialize")["params"]
     assert init["capabilities"] == {"experimentalApi": True}
     assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # completed turns are not interrupted
@@ -591,7 +592,7 @@ def test_stopping_mid_turn_interrupts_codex():
         await t.from_codex.put(
             {
                 "id": 7,
-                **note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ["press cmd+t"]}),
+                **note("item/tool/call", callId="c", tool="powerdive_commands", arguments={"lines": ["press cmd+t"]}),
             }
         )
 
@@ -697,8 +698,8 @@ async def send(ws, kind, **data):
 
 
 def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
-    """The done check: speech-free text task -> Freefall brain -> chatgpt: provider ->
-    stub Codex app-server -> freefall_commands tool -> safety gate -> dry-run
+    """The done check: speech-free text task -> Powerdive brain -> chatgpt: provider ->
+    stub Codex app-server -> powerdive_commands tool -> safety gate -> dry-run
     command for the FixtureApp client, acknowledged, task done."""
     cfg = Config(provider="chatgpt:", decider="local", codex_bin=codex.exe, data_dir=str(codex.home / "data"))
 
@@ -753,3 +754,36 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_oversized_transport_line_is_drained():
+    async def run():
+        reader = SimpleNamespace(
+            readline=AsyncMock(side_effect=[asyncio.LimitOverrunError("too long", 10), b'{"ok":true}\n']),
+            readexactly=AsyncMock(),
+            readuntil=AsyncMock(side_effect=[asyncio.LimitOverrunError("more", 7), b"tail\n"]),
+        )
+        transport = chatgpt.ProcessTransport(["stub"], env={})
+        transport.proc = SimpleNamespace(stdout=reader)
+        assert await transport.recv() == {"ok": True}
+        assert [call.args[0] for call in reader.readexactly.await_args_list] == [10, 7]
+
+    asyncio.run(run())
+
+
+def test_desktop_thread_reuse_is_bounded_and_rejects_late_commands():
+    async def turn(t):
+        await t.from_codex.put({"id": 88, **note("item/tool/call", turnId="old", tool="powerdive_commands",
+                                                arguments={"lines": ["click 10 10"]})})
+        await t.from_codex.put(note("item/agentMessage/delta", delta='done "ok"'))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        p.task_scoped = True
+        for index in range(5):
+            messages = MSGS if index < 4 else [chatgpt.Message("system", "different instructions")]
+            assert [c async for c in p.stream(messages)] == ['done "ok"\n']
+            assert p.timing.reused_thread == (index in (1, 2))
+
+    _, t = run_memory(turn, consume)
+    assert sum(m.get("method") == "thread/start" for m in t.sent) == 3

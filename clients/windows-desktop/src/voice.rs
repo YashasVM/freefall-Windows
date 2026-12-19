@@ -1,5 +1,6 @@
 //! Explicit, in-memory microphone dictation to an editable draft.
 //! Neither an audio device handle nor PCM ever crosses into the WebView.
+pub mod live;
 use crate::{
     brain::{Brain, Pipe},
     controller::Controller,
@@ -8,7 +9,7 @@ use cpal::{
     Device, FromSample, Sample, SampleFormat, Stream, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use freefall_client_core::transport::{Incoming, Transport};
+use powerdive_client_core::transport::{Incoming, Transport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -25,18 +26,18 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_SHIFT,
-        VK_SPACE,
+        GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_SPACE,
     },
     WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY},
 };
 use zeroize::Zeroizing;
 
+const CODEX: &str = "codex:dictation";
 const MICROPHONE: &str =
     "Microphone unavailable. Check the device and allow desktop apps in Windows microphone privacy settings.";
 const MODEL: &str = "Install the selected speech model and make sure this build includes the local speech runtime.";
 const CANCELLED: &str = "Voice operation cancelled.";
-const LIMIT: u32 = 30;
+const LIMIT: u32 = 120;
 const SHORTCUT_ERROR: &str =
     "Ctrl+Shift+Space is unavailable. Check other apps for a conflicting shortcut, or use Space on Start recording.";
 const PREFS_ERROR: &str = "Could not read voice preferences. Save them again to reset.";
@@ -54,7 +55,7 @@ pub struct Preferences {
 impl Preferences {
     fn validate(&self) -> Result<(), String> {
         if !self.model.is_empty() {
-            model_id(&self.model)?;
+            dictation_id(&self.model)?;
         }
         validate_language(&self.model, &self.language)?;
         if self.device.len() > 2048
@@ -94,83 +95,95 @@ struct Shortcut {
     active: Arc<AtomicBool>,
     held: Arc<AtomicU32>,
     consumed: u32,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Drop for Shortcut {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
         self.held.store(0, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
-fn chord_down() -> bool {
-    // SAFETY: reads the high bit of these three virtual keys only while held.
-    [VK_CONTROL, VK_SHIFT, VK_SPACE]
-        .iter()
-        .all(|key| unsafe { GetAsyncKeyState(key.0.into()) < 0 })
+fn space_down() -> bool {
+    // SAFETY: WM_HOTKEY validates the modifiers. Space alone controls release.
+    unsafe { GetAsyncKeyState(VK_SPACE.0.into()) < 0 }
 }
 
 impl Shortcut {
     fn register(app: AppHandle) -> Result<Self, String> {
         let active = Arc::new(AtomicBool::new(true));
         let held = Arc::new(AtomicU32::new(0));
-        let shortcut = Self {
+        let mut shortcut = Self {
             active: active.clone(),
             held: held.clone(),
             consumed: 0,
+            worker: None,
         };
         let (tx, rx) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("freefall-push-to-talk".into())
-            .spawn(move || {
-                let modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-                // SAFETY: this thread owns the registration and its message queue.
-                if unsafe { RegisterHotKey(None, 1, modifiers, VK_SPACE.0.into()) }.is_err() {
-                    return;
-                }
-                let _ = tx.send(());
-                let mut next = 0u32;
-                while active.load(Ordering::Acquire) {
-                    let mut message = MSG::default();
-                    // SAFETY: the MSG out-parameter is live, and the filter is limited to our hotkey.
-                    if unsafe { PeekMessageW(&mut message, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
-                        && message.message == WM_HOTKEY
-                        && message.wParam.0 == 1
-                        && chord_down()
-                    {
-                        crate::speech::stop();
-                        // The shortcut may interrupt playback during a task,
-                        // but must not steal focus from a running Drive session.
-                        let busy = {
-                            let owner = app.state::<Controller>();
-                            let state = owner.lock();
-                            state.voice.is_some() || state.library_busy || state.snapshot().active
-                        };
-                        if busy || !active.load(Ordering::Acquire) {
-                            continue;
-                        }
-                        next = next.wrapping_add(1).max(1);
-                        held.store(next, Ordering::Release);
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            if active.load(Ordering::Acquire) && chord_down() {
-                                let _ = window.emit("push-to-talk", next);
+        shortcut.worker = Some(
+            thread::Builder::new()
+                .name("powerdive-push-to-talk".into())
+                .spawn(move || {
+                    let modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+                    // SAFETY: this thread owns the registration and its message queue.
+                    if unsafe { RegisterHotKey(None, 1, modifiers, VK_SPACE.0.into()) }.is_err() {
+                        return;
+                    }
+                    let _ = tx.send(());
+                    let mut next = 0u32;
+                    while active.load(Ordering::Acquire) {
+                        let mut message = MSG::default();
+                        // SAFETY: the MSG out-parameter is live, and the filter is limited to our hotkey.
+                        if unsafe { PeekMessageW(&mut message, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
+                            && message.message == WM_HOTKEY
+                            && message.wParam.0 == 1
+                            && space_down()
+                        {
+                            crate::speech::stop();
+                            // The shortcut may interrupt playback during a task,
+                            // but must not steal focus from a running Drive session.
+                            if app.state::<Controller>().lock().listening.is_some() {
+                                crate::stop_current(&app);
+                                continue;
+                            }
+                            let busy = {
+                                let owner = app.state::<Controller>();
+                                let state = owner.lock();
+                                state.listening.is_some()
+                                    || state.voice.is_some()
+                                    || state.library_busy
+                                    || state.snapshot().active
+                            };
+                            if busy || !active.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            next = next.wrapping_add(1).max(1);
+                            held.store(next, Ordering::Release);
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
+                                if active.load(Ordering::Acquire) && space_down() {
+                                    let _ = window.emit("push-to-talk", next);
+                                }
                             }
                         }
+                        if held.load(Ordering::Acquire) != 0 && !space_down() {
+                            held.store(0, Ordering::Release);
+                        }
+                        thread::sleep(Duration::from_millis(12));
                     }
-                    if held.load(Ordering::Acquire) != 0 && !chord_down() {
-                        held.store(0, Ordering::Release);
+                    // SAFETY: registered above, on this thread.
+                    unsafe {
+                        let _ = UnregisterHotKey(None, 1);
                     }
-                    thread::sleep(Duration::from_millis(12));
-                }
-                // SAFETY: registered above, on this thread.
-                unsafe {
-                    let _ = UnregisterHotKey(None, 1);
-                }
-            })
-            .map_err(|_| SHORTCUT_ERROR)?;
+                })
+                .map_err(|_| SHORTCUT_ERROR)?,
+        );
         rx.recv_timeout(Duration::from_secs(2)).map_err(|_| SHORTCUT_ERROR)?;
         Ok(shortcut)
     }
@@ -190,8 +203,26 @@ struct Options {
     warning: Option<String>,
 }
 
+// Only a decoder is kept warm. Each utterance opens its own microphone stream.
+static DECODER: Mutex<Option<(String, Brain, Pipe)>> = Mutex::new(None);
+
+fn decoder_key(model: &str, profile: &str) -> String {
+    if model == CODEX {
+        format!("{model}/{profile}")
+    } else {
+        model.to_owned()
+    }
+}
+
+fn decoder(model: &str, profile: &str) -> Result<(Brain, Pipe), String> {
+    let (brain, mut pipe) = Brain::for_profile(Arc::default(), if model == CODEX { profile } else { "" })?;
+    pipe.send_text(json!({"voice":"prepare","model":model}).to_string())?;
+    Ok((brain, pipe))
+}
+
 pub fn setup(app: &AppHandle) {
     let dir = app.state::<Controller>().lock().dir.clone();
+    let profile = app.state::<Controller>().lock().settings.profile.clone();
     let loaded = Preferences::load(&dir);
     let mut warning = loaded.as_ref().err().cloned();
     let mut saved = loaded.unwrap_or_default();
@@ -209,6 +240,12 @@ pub fn setup(app: &AppHandle) {
         warning = Some(err);
         saved.spoken = false;
     }
+    if !saved.model.is_empty()
+        && !saved.device.is_empty()
+        && let Ok((brain, pipe)) = decoder(&saved.model, &profile)
+    {
+        *DECODER.lock().unwrap_or_else(|e| e.into_inner()) = Some((decoder_key(&saved.model, &profile), brain, pipe));
+    }
     app.manage(Mutex::new(Options {
         saved,
         shortcut,
@@ -224,11 +261,11 @@ pub fn preferences(app: AppHandle) -> Value {
 }
 
 #[tauri::command]
-pub fn save_preferences(app: AppHandle, prefs: Preferences) -> Result<(), String> {
+pub async fn save_preferences(app: AppHandle, prefs: Preferences) -> Result<(), String> {
     prefs.validate()?;
     let controller = app.state::<Controller>();
-    let mut state = controller.lock();
-    state.idle()?;
+    let _busy = crate::library::Busy::acquire(&controller)?;
+    let dir = controller.lock().dir.clone();
     let options = app.state::<Mutex<Options>>();
     let mut options = options.lock().unwrap_or_else(|e| e.into_inner());
     let new = if prefs.hotkey && options.shortcut.is_none() {
@@ -236,7 +273,10 @@ pub fn save_preferences(app: AppHandle, prefs: Preferences) -> Result<(), String
     } else {
         None
     };
-    prefs.save(&state.dir)?;
+    prefs.save(&dir)?;
+    if options.saved.model != prefs.model {
+        DECODER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
     if !prefs.hotkey || new.is_some() {
         options.shortcut = new;
     }
@@ -253,6 +293,7 @@ pub struct Control {
     recording: Arc<AtomicBool>,
     press: Option<(Arc<AtomicU32>, u32)>,
     space: bool,
+    profile: String,
 }
 
 impl Control {
@@ -261,12 +302,12 @@ impl Control {
     }
     pub fn blur(&self) {
         if self.recording.load(Ordering::Acquire) {
-            self.cancel();
+            self.finish.store(true, Ordering::Release);
         }
     }
     fn released(&self) -> bool {
         self.finish.load(Ordering::Acquire)
-            || self.press.as_ref().is_some_and(|(held, id)| held.load(Ordering::Acquire) != *id || !chord_down())
+            || self.press.as_ref().is_some_and(|(held, id)| held.load(Ordering::Acquire) != *id || !space_down())
             // SAFETY: read only the high bit of Space during a local hold.
             || (self.space && unsafe { GetAsyncKeyState(VK_SPACE.0.into()) >= 0 })
     }
@@ -301,16 +342,41 @@ pub enum Request {
 }
 
 fn validate_language(model: &str, language: &str) -> Result<(), String> {
-    if language.is_empty() || model == "canary:180m-flash" && matches!(language, "en" | "de" | "es" | "fr") {
+    if language.is_empty()
+        || model.starts_with("whisper:")
+            && matches!(
+                language,
+                "en" | "es"
+                    | "fr"
+                    | "de"
+                    | "pt"
+                    | "ar"
+                    | "hi"
+                    | "zh"
+                    | "ja"
+                    | "ko"
+                    | "ru"
+                    | "it"
+                    | "nl"
+                    | "pl"
+                    | "tr"
+                    | "uk"
+            )
+        || model == "canary:180m-flash" && matches!(language, "en" | "de" | "es" | "fr")
+    {
         Ok(())
     } else {
         Err("Choose a language supported by this model.".into())
     }
 }
 
+fn dictation_id(id: &str) -> Result<&str, String> {
+    if id == CODEX { Ok(id) } else { model_id(id) }
+}
+
 fn model_id(id: &str) -> Result<&str, String> {
     match id {
-        "parakeet:v3" | "canary:180m-flash" | "whisper:small" | "whisper:turbo" => Ok(id),
+        "parakeet:v3" | "parakeet:unified-en" | "canary:180m-flash" | "whisper:small" | "whisper:turbo" => Ok(id),
         _ => Err("Select an available speech model.".into()),
     }
 }
@@ -372,6 +438,14 @@ where
     }
 }
 
+fn stream_event(lost: &AtomicBool, kind: cpal::ErrorKind) {
+    // WASAPI can report a discontinuity on the very first packet, then
+    // deliver normal samples. Only fatal errors invalidate the stream.
+    if kind != cpal::ErrorKind::Xrun {
+        lost.store(true, Ordering::Release);
+    }
+}
+
 fn stream<T: cpal::SizedSample>(
     device: Device,
     config: SupportedStreamConfig,
@@ -391,7 +465,7 @@ where
                     downmix(input, channels, &mut samples, limit);
                 }
             },
-            move |_| lost.store(true, Ordering::Release),
+            move |error| stream_event(&lost, error.kind()),
             None,
         )
         .map_err(|_| MICROPHONE.into())
@@ -403,7 +477,7 @@ fn record(
     control: &Control,
     update: &impl Fn(Value),
     pipe: &mut Pipe,
-) -> Result<(), String> {
+) -> Result<Option<crate::diagnostics::VoiceClip>, String> {
     control.check()?;
     let lost = Arc::new(AtomicBool::new(false));
     let rate = config.sample_rate();
@@ -423,6 +497,18 @@ fn record(
     }
     stream.play().map_err(|_| MICROPHONE)?;
     let started = Instant::now();
+    // Bluetooth headsets can spend the first seconds switching profiles.
+    // Do not signal readiness until the device has delivered a sample.
+    while data.lock().map_err(|_| MICROPHONE)?.is_empty() {
+        control.check()?;
+        if control.released() {
+            return Err(CANCELLED.into());
+        }
+        if lost.load(Ordering::Acquire) || started.elapsed() >= Duration::from_secs(4) {
+            return Err(MICROPHONE.into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     update(json!({"phase": "recording"}));
     let mut sent = 0;
     while started.elapsed() < Duration::from_secs(LIMIT as u64) && !control.released() {
@@ -455,19 +541,32 @@ fn record(
         return Err(MICROPHONE.into());
     }
     let bytes = data.lock().map_err(|_| MICROPHONE)?;
+    if bytes.is_empty() {
+        return Err("No samples received. Check the microphone or select another device.".into());
+    }
+    let clip = crate::diagnostics::save_voice_wav("ptt", rate, &bytes);
     if bytes.len() > sent {
         pipe.send_binary(bytes[sent..].to_vec()).map_err(|_| MODEL)?;
     }
     update(json!({"phase": "transcribing"}));
-    pipe.send_text("finish".into()).map_err(|_| MODEL.into())
+    pipe.send_text("finish".into()).map_err(|_| MODEL)?;
+    Ok(clip)
 }
 
 fn failure<'a>(message: &Value, fallback: &'a str) -> &'a str {
     match message["error"].as_str() {
-        Some("runtime") => {
-            "Local speech is missing. Install the local-stt extra in the Python environment used by Freefall."
+        Some("codex_auth") => "Open Settings, select a Codex profile and sign in with ChatGPT for dictation.",
+        Some("dictation_network") => {
+            "OpenAI dictation could not connect. Check your network or select a local speech model."
         }
-        Some("python") => "Local speech requires a Freefall runtime with Python 3.12 or 3.13.",
+        Some("dictation_limit") => "OpenAI dictation is rate limited. Try later or select a local speech model.",
+        Some("dictation_service") => {
+            "OpenAI could not transcribe this recording. Try a shorter phrase or select a local speech model."
+        }
+        Some("runtime") => {
+            "Local speech is missing. Install the local-stt extra in the Python environment used by Powerdive."
+        }
+        Some("python") => "Local speech requires a Powerdive runtime with Python 3.12 or 3.13.",
         Some("missing") => "This model is missing or incomplete. Refresh and download it again.",
         Some("language") => "Choose a supported language for this model.",
         Some("network") => "Download failed. Check your connection to Hugging Face and try again.",
@@ -477,6 +576,7 @@ fn failure<'a>(message: &Value, fallback: &'a str) -> &'a str {
         Some("decoder") => {
             "Local transcription failed. Check the speech runtime, or remove and download the model again."
         }
+        Some("muted") => "Microphone appears muted. Check the hardware mute switch.",
         Some("silence") => "No clear audio. Check your microphone and try again.",
         Some("empty") => "No speech recognized. Try again in a quieter place.",
         Some("audio") => "Invalid microphone data. Refresh devices and try again.",
@@ -502,7 +602,7 @@ fn run(request: Request, control: &Control, update: impl Fn(Value)) -> Result<Va
             language,
             ..
         } => {
-            let model = model_id(model)?;
+            let model = dictation_id(model)?;
             validate_language(model, language)?;
             let (device, config) = device(id)?;
             let rate = config.sample_rate();
@@ -510,7 +610,22 @@ fn run(request: Request, control: &Control, update: impl Fn(Value)) -> Result<Va
             json!({"voice": "dictate", "model": model, "rate": rate, "language": language})
         }
     };
-    let (_brain, mut pipe) = Brain::spawn(control.cancel.clone())?;
+    let (brain, mut pipe) = match &request {
+        Request::Dictate { model, .. } => {
+            let cached = DECODER.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match cached {
+                Some((id, brain, pipe)) if id == decoder_key(model, &control.profile) => (brain, pipe),
+                _ => decoder(model, &control.profile)?,
+            }
+        }
+        _ => {
+            if matches!(request, Request::Remove { .. }) {
+                DECODER.lock().unwrap_or_else(|e| e.into_inner()).take();
+            }
+            Brain::spawn(control.cancel.clone())?
+        }
+    };
+    pipe.attach(control.cancel.clone());
     pipe.send_text(init.to_string())?;
     let fallback = match request {
         Request::Install { .. } => {
@@ -524,10 +639,14 @@ fn run(request: Request, control: &Control, update: impl Fn(Value)) -> Result<Va
     } else {
         120
     };
-    let start = Instant::now();
+    let mut start = Instant::now();
+    let mut recorded_clip: Option<crate::diagnostics::VoiceClip> = None;
     loop {
         control.check()?;
         if start.elapsed().as_secs() >= timeout {
+            if matches!(request, Request::Dictate { .. }) {
+                log_ptt_utterance(recorded_clip.as_ref(), "", "error", Some("Speech operation timed out."));
+            }
             return Err("Speech operation timed out.".into());
         }
         if microphone.is_some() && control.released() {
@@ -537,7 +656,11 @@ fn run(request: Request, control: &Control, update: impl Fn(Value)) -> Result<Va
             continue;
         };
         if message.get("error").is_some() {
-            return Err(failure(&message, fallback).into());
+            let err = failure(&message, fallback);
+            if matches!(request, Request::Dictate { .. }) {
+                log_ptt_utterance(recorded_clip.as_ref(), "", "error", Some(err));
+            }
+            return Err(err.into());
         }
         if message.get("partial").is_some() {
             // A preview may have been in flight when the user released PTT.
@@ -549,23 +672,53 @@ fn run(request: Request, control: &Control, update: impl Fn(Value)) -> Result<Va
         }
         if message.get("ready") == Some(&Value::Bool(true)) {
             if message["stream"] != 1 {
-                return Err("The speech worker needs updating. Repair the Freefall installation.".into());
+                return Err("The speech worker needs updating. Repair the Powerdive installation.".into());
             }
             let (device, config) = microphone.take().ok_or(MICROPHONE)?;
-            record(device, config, control, &update, &mut pipe)?;
+            recorded_clip = record(device, config, control, &update, &mut pipe)?;
+            // The recording and final decode have separate time budgets.
+            start = Instant::now();
             continue;
         }
         control.check()?;
         if matches!(request, Request::Dictate { .. })
             && (microphone.is_some() || message["text"].as_str().is_none_or(|s| s.trim().is_empty()))
         {
-            return Err("No speech recognized. Try again in a quieter place.".into());
+            let err = "No speech recognized. Try again in a quieter place.";
+            log_ptt_utterance(recorded_clip.as_ref(), "", "empty", Some(err));
+            return Err(err.into());
         }
         if matches!(request, Request::Catalog) {
             message["devices"] = json!(devices());
         }
+        if let Request::Dictate { model, .. } = request {
+            let text = message["text"].as_str().unwrap_or("");
+            log_ptt_utterance(recorded_clip.as_ref(), text, "transcribed", None);
+            *DECODER.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((decoder_key(&model, &control.profile), brain, pipe));
+        }
         return Ok(message);
     }
+}
+
+fn log_ptt_utterance(clip: Option<&crate::diagnostics::VoiceClip>, raw_text: &str, outcome: &str, error: Option<&str>) {
+    let level = if error.is_some() { "warn" } else { "info" };
+    crate::diagnostics::record(
+        "voice.utterance",
+        level,
+        json!({
+            "source": "ptt",
+            "wavPath": clip.map(|c| c.path.as_str()),
+            "durationMs": clip.map(|c| c.duration_ms),
+            "rms": clip.map(|c| c.rms),
+            "peak": clip.map(|c| c.peak),
+            "muted": clip.map(|c| c.muted),
+            "rawText": raw_text,
+            "normalizedText": live::normalize_request(raw_text),
+            "outcome": outcome,
+            "error": error,
+        }),
+    );
 }
 
 fn read_message(pipe: &mut Pipe, timeout: Duration) -> Result<Option<Value>, String> {
@@ -611,15 +764,22 @@ pub async fn speech(app: AppHandle, request: Request) -> Result<Value, String> {
         let host = app.state::<Controller>();
         let mut state = host.lock();
         state.idle()?;
+        control.profile = state.settings.profile.clone();
         state.voice = Some(control.clone());
     }
     if matches!(request, Request::Dictate { .. })
+        && control.press.is_none()
         && !app
             .get_webview_window("main")
             .is_some_and(|w| w.is_focused().unwrap_or(false))
     {
         control.cancel();
     }
+    let mut training = if matches!(request, Request::Dictate { .. }) {
+        app.state::<crate::training::Recorder>().begin("dictation", "")
+    } else {
+        None
+    };
     // A cancel can race asynchronous command dispatch. Signal that the
     // handle is registered so a discarded UI operation can cancel again.
     let _ = app.emit_to("main", "speech-progress", json!({"phase":"starting"}));
@@ -632,8 +792,19 @@ pub async fn speech(app: AppHandle, request: Request) -> Result<Value, String> {
     })
     .await;
     app.state::<Controller>().lock().voice = None;
+    if let Some(turn) = &mut training {
+        turn.interpretation("editable dictation");
+        turn.outcome("transcription failed or cancelled");
+    }
     guard.check()?;
-    result.map_err(|_| "Voice worker stopped unexpectedly.")?
+    let result = result.map_err(|_| "Voice worker stopped unexpectedly.")??;
+    if let Some(turn) = &mut training
+        && let Some(text) = result["text"].as_str()
+    {
+        turn.transcript(text);
+        turn.outcome("transcribed for editing");
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -645,6 +816,46 @@ pub fn end_speech(app: AppHandle, discard: bool) {
             control.finish.store(true, Ordering::Release);
         }
     }
+}
+
+/// A separate launcher hotkey never opens the microphone. The registration
+/// belongs to this queue and is replaced when the user saves settings.
+pub fn launcher_shortcut(app: AppHandle) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, VK_F};
+    let _ = thread::Builder::new().name("powerdive-launcher".into()).spawn(move || {
+        let mut selected = None;
+        loop {
+            let choice = app.state::<Controller>().lock().settings.shortcut;
+            if selected != Some(choice) {
+                // SAFETY: this thread owns the registration and message queue.
+                unsafe {
+                    if selected.is_some() {
+                        let _ = UnregisterHotKey(None, 2);
+                    }
+                    if choice != 2 {
+                        let key = if choice == 1 { VK_F } else { VK_SPACE };
+                        if RegisterHotKey(None, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key.0.into()).is_err() {
+                            let _ = app.emit_to("main", "shortcut-unavailable", ());
+                        }
+                    }
+                }
+                selected = Some(choice);
+            }
+            let mut msg = MSG::default();
+            // SAFETY: read only hotkey messages for this thread.
+            if unsafe { PeekMessageW(&mut msg, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
+                && msg.wParam.0 == 2
+                && let Some(window) = app.get_webview_window("main")
+            {
+                if window.is_focused().unwrap_or(false) {
+                    let _ = window.hide();
+                } else {
+                    crate::show(&app);
+                }
+            }
+            thread::sleep(Duration::from_millis(55));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -666,6 +877,8 @@ mod tests {
         prefs.save(&dir).unwrap();
         assert_eq!(Preferences::load(&dir).unwrap(), prefs);
         prefs.model = "whisper:small".into();
+        assert!(prefs.validate().is_ok());
+        prefs.language = "invalid".into();
         assert!(prefs.validate().is_err());
         prefs.language.clear();
         prefs.model = "hosted:invalid".into();
@@ -683,6 +896,7 @@ mod tests {
             active: Arc::new(AtomicBool::new(true)),
             held: held.clone(),
             consumed: 0,
+            worker: None,
         };
         assert!(shortcut.claim(0).is_err());
         assert!(shortcut.claim(6).is_err());
@@ -737,12 +951,26 @@ mod tests {
             "space",
             "storage",
             "decoder",
+            "codex_auth",
+            "dictation_limit",
+            "dictation_network",
+            "dictation_service",
             "silence",
             "empty",
             "audio",
         ] {
             assert_ne!(failure(&json!({"error":code}), MODEL), MODEL);
         }
+    }
+
+    #[test]
+    fn capture_survives_a_transient_audio_gap_but_stops_on_device_loss() {
+        let lost = AtomicBool::new(false);
+        stream_event(&lost, cpal::ErrorKind::Xrun);
+        assert!(!lost.load(Ordering::Acquire));
+        stream_event(&lost, cpal::ErrorKind::DeviceNotAvailable);
+        stream_event(&lost, cpal::ErrorKind::Xrun);
+        assert!(lost.load(Ordering::Acquire));
     }
 
     #[test]
@@ -757,6 +985,9 @@ mod tests {
 
     #[test]
     fn rejects_paths_and_nonlocal_models_before_opening_device() {
+        assert!(dictation_id(CODEX).is_ok());
+        assert!(model_id(CODEX).is_err());
+        assert_ne!(decoder_key(CODEX, ".codex"), decoder_key(CODEX, ".codex-3"));
         assert!(model_id("openai:any").is_err());
         assert!(model_id("../whisper:small").is_err());
         assert!(model_id("whisper:small").is_ok());
@@ -767,7 +998,8 @@ mod tests {
         let c = Control::default();
         c.recording.store(true, Ordering::Release);
         c.blur();
-        assert!(c.check().is_err());
+        assert!(c.released());
+        assert!(c.check().is_ok());
     }
 
     #[test]

@@ -5,7 +5,7 @@ from io import BytesIO, TextIOWrapper
 
 import pytest
 
-from freefall.cli import main
+from powerdive.cli import main
 
 
 def test_replay_selects_latest_app_session_by_modification_time(tmp_path, capsys):

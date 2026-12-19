@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Training Freefall · A local voice model for Windows</title>
+<meta name="description" content="A practical guide to collecting voice commands, fine-tuning Qwen and testing a local Windows assistant.">
+<style>
+*{box-sizing:border-box}html{background:#0b0b0b;color:#f6f6f6;font:16px/1.6 "Segoe UI",Arial,sans-serif;color-scheme:dark}
+body,h1,h2,h3,p{margin:0}main,nav,footer{width:min(1120px,90%);margin:auto}a{color:inherit;text-decoration:none}nav,footer,.row,.brand,.links{display:flex;align-items:center;justify-content:space-between;gap:20px}nav{height:80px;border-bottom:1px solid #262626}.brand{font-size:21px;letter-spacing:-.8px;font-weight:650;gap:10px}.links{gap:34px;font-size:14px;color:#b7b7b7}a:hover,summary:hover{color:#c1c1c1}
+header{position:relative;isolation:isolate;padding:82px 0 76px}canvas{position:absolute;right:-5%;width:61%;height:100%;top:0;z-index:-1;mask-image:linear-gradient(90deg,transparent,#000 18%,#000 87%,transparent)}
+small,.num,dt{display:block;font:12px/1.5 Consolas,monospace;letter-spacing:1.6px;text-transform:uppercase;color:#b7b7b7}small:before{content:"";display:inline-block;width:28px;height:1px;vertical-align:middle;background:currentColor;margin-right:12px}
+h1{font-size:clamp(68px,7.6vw,110px);line-height:.98;letter-spacing:-.067em;font-weight:550;margin:24px 0}em{font-style:normal;color:#bababa}p,dd,li{color:#aeaeae}header p{max-width:45%;font-size:18px;line-height:1.55}.cta{display:inline-flex;gap:26px;background:#c2c2c2;color:#161616;padding:12px 20px;border-radius:8px;font-weight:600;font-size:15px;margin-top:30px}.cta:hover{background:#dfdfdf;color:#111}
+section,footer{border-top:1px solid #303030;padding:56px 0}section{display:grid;grid-template-columns:26% 1fr}.num{padding-top:10px}h2{font-size:clamp(30px,3.3vw,46px);letter-spacing:-.05em;font-weight:550;line-height:1.16;margin-bottom:16px}section p{max-width:700px;font-size:17px}
+.panel{margin:28px 0 20px;border:1px solid #343434;border-radius:16px;overflow:hidden;background:#131313}.row{padding:18px 24px;border-bottom:1px solid #303030;flex-wrap:wrap}.tabs{display:flex;gap:4px}button,summary{cursor:pointer;font:inherit}button{border:0;background:transparent;color:#afafaf;border-radius:7px;padding:7px 14px;font-size:14px}button[aria-pressed=true]{background:#323232;color:#d5d5d5}button:hover{color:white;background:#242424}dl{margin:0;padding:26px;display:grid;gap:18px}dd{margin:4px 0 0;color:#eeeeee;font-size:18px}dt{color:#9d9d9d;font-size:11px}details{border-top:1px solid #303030}summary{padding:17px 0;font-weight:500}.panel summary{padding:16px 24px;font-size:14px;color:#c7c7c7}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:0 24px 22px;margin:0;font-size:14px;color:#cccccc}.note,footer{font-size:14px;color:#999999}.bar{display:flex;gap:4px;margin:30px 0 12px}.bar i{height:12px;background:#adadad;flex:8}.bar i+i{flex:1;background:#808080}.bar i:last-child{background:#535353}.legend{display:flex;justify-content:space-between;gap:10px;font-size:14px;margin-bottom:25px}li{padding:6px 0 6px 4px}li::marker{color:#bababa}ol,ul{padding-left:21px}strong{color:#eeeeee;font-weight:600}details p{padding:0 0 20px}section a{color:#c2c2c2;text-decoration:underline;text-underline-offset:4px}footer{padding:28px 0}
+@media(max-width:740px){nav{height:64px}.links{gap:13px;font-size:13px}.links a:nth-child(2){display:none}.brand{font-size:18px;gap:6px}header{padding:48px 0 36px}canvas{width:110%;height:235px;position:relative;display:block;right:5%;margin:-8px 0 8px}header p{max-width:100%;font-size:16px}h1{font-size:clamp(60px,15vw,84px)}section{display:block;padding:36px 0}.num{padding:0 0 16px}.row,dl{padding:16px}.row{gap:8px}.legend{font-size:12px}.tabs button{padding:7px 12px}section p{font-size:16px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+progress{width:100%;height:8px;accent-color:#b8b8b8;margin-bottom:18px}label{display:flex;align-items:baseline;gap:14px;padding:14px 0;border-bottom:1px solid #272727;cursor:pointer}input{accent-color:#b8b8b8;width:17px;height:17px;margin:0;flex:none;align-self:flex-start;margin-top:5px}label:has(:checked){color:#a2a2a2;text-decoration:line-through}@media(max-width:740px){.links a:nth-child(4){display:none}}html{font:16px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","Segoe UI",Arial,sans-serif;background:#101010;color:#f4f4f4;color-scheme:dark;accent-color:#eee}
+main,nav,footer{width:min(900px,89%)}nav{height:68px}.brand{font-size:18px}.brand svg{width:23px}
+header{padding:54px 0 42px}h1{font-size:clamp(36px,5vw,56px);font-weight:600;letter-spacing:-.046em;line-height:1.13;margin:0 0 10px}
+header p{max-width:none;font-size:18px}.summary{margin-top:34px}.summary .row{border:none;padding:0;gap:4px 16px}
+#amount{font-variant-numeric:tabular-nums;font-weight:500}
+progress{display:block;width:100%;height:5px;border:0;appearance:none;border-radius:2px;overflow:hidden;background:#333;margin:12px 0}
+progress::-webkit-progress-bar{background:#333}progress::-webkit-progress-value{background:#eee}progress::-moz-progress-bar{background:#eee}
+section{padding:42px 0;grid-template-columns:22% 1fr}section p{font-size:16px}.num,dt{font-family:inherit;font-size:13px;text-transform:none;letter-spacing:0;color:#aaa}
+h2{font-size:clamp(25px,3vw,32px);letter-spacing:-.035em;font-weight:600;margin-bottom:12px}.panel{border-radius:10px;background:#151515}dd{font-size:16px}
+@media(max-width:740px){header{padding:35px 0}nav{height:56px}.summary{margin-top:24px}.links{gap:12px}.brand svg{display:none}.num{padding-top:0}section{padding:30px 0}.note{font-size:13px}}</style></head>
+<body id="top"><nav><a class="brand" href="#top"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path d="M2 13v4m6-9v14m7-19v24m7-19v14m6-9v4" stroke="#b7b7b7" stroke-width="3.2" stroke-linecap="round"/></svg>Freefall</a><div class="links"><a href="#data">Examples</a><a href="#dataset">Dataset</a><a href="#training">Training</a><a href="#testing">Testing</a><a href="#progress">Progress</a></div></nav>
+<main><header><h1>Training Freefall</h1>
+<p>A guide to training a local voice model for Windows.</p>
+<div class="summary"><div class="row"><strong>Commands collected</strong><span id="amount" aria-live="polite">— / 500</span></div>
+<progress id="collected" max="500" value="0" aria-label="Commands collected"></progress>
+<div class="row note"><span>First target · 500 commands</span><span id="sync">Checking latest count…</span></div></div></header>
+<section id="data"><div class="num">01 / Examples</div><div><h2>What should Freefall learn?</h2><p>Pair each spoken command with the desktop state and the right response. Sometimes the best response is a question.</p>
+<div class="panel"><div class="row"><strong>Training example</strong><div class="tabs"><button aria-pressed="true">Local</button><button aria-pressed="false">Clarify</button><button aria-pressed="false">Cloud</button></div></div>
+<dl aria-live="polite"><div><dt>Voice command</dt><dd></dd></div><div><dt>Desktop context</dt><dd></dd></div><div><dt>Expected response</dt><dd></dd></div></dl>
+<details><summary>View training record</summary><pre></pre></details></div>
+<p class="note">These are sample records. This page doesn’t listen to your microphone or collect commands.</p></div></section>
+<section id="dataset"><div class="num">02 / Dataset</div><div><h2>Start with real speech.</h2>
+<p>With permission, collect 500–1,000 commands locally. Keep the original transcript, including Hinglish, pauses and transcription mistakes. Record which app was active, what Freefall tried and whether it worked.</p>
+<ul><li><strong>Review corrections.</strong> If “hata” meant minimize, label that example accordingly. Ask when the intended action is unclear.</li><li><strong>Protect private data.</strong> Leave out audio, screenshots, clipboard contents and passwords. Remove personal details before any upload.</li><li><strong>Expand carefully.</strong> Write variations of common commands and check their meaning. Include cancellations, ambiguous targets and actions that need confirmation.</li></ul>
+<h3>A possible split for 5,000 examples</h3><div class="bar"><i></i><i></i><i></i></div><div class="legend"><span>4,000 training</span><span>500 validation</span><span>500 test</span></div>
+<p>Split original commands before generating variations. Keep each family of phrases together and reserve real, unseen commands for the final test.</p>
+</div></section>
+<section id="training"><div class="num">03 / Training</div><div><h2>When is tuning worth it?</h2><p>First, test stock <a href="https://huggingface.co/Qwen/Qwen3-1.7B">Qwen3-1.7B</a> with thinking disabled and a fixed list of allowed actions. Keep simple commands on Freefall’s existing shortcuts. Train only if the model repeatedly misunderstands intent.</p>
+<ol><li><strong>Prepare the records.</strong> Save one reviewed example per line in JSONL. Format the transcript and context as the user message and the correct JSON response as the assistant message.</li>
+<li><strong>Run a small Colab trial.</strong> Load the model in 4-bit precision. QLoRA keeps the base weights frozen and trains small adapters. Use <a href="https://huggingface.co/docs/trl/en/sft_trainer">TRL’s supervised trainer</a> to score only the expected response.</li>
+<li><strong>Check the results.</strong> Compare checkpoints on validation commands. Save the adapter that makes the fewest wrong actions while still completing tasks.</li></ol>
+<details><summary>Suggested first run settings</summary><p>Start with NF4 quantization, LoRA rank 16, alpha 32 and a learning rate of 0.0001. Try two epochs, batches of four, four gradient accumulation steps and up to 1,024 tokens per record.</p></details>
+<details><summary>How to budget 200 Colab units</summary><p>Measure the GPU’s actual burn rate first. Set a 10-unit trial budget, allow 15 for improvements and 25 for another model only if needed. That leaves 150 in reserve. These are spending limits, not runtime estimates.</p></details></div></section>
+<section id="testing"><div class="num">04 / Testing</div><div><h2>Test the whole command.</h2><p>Say “restore it” after minimizing a window. Did the correct window return? Run the same tasks with the original and tuned models on the RTX 4050, with speech recognition running.</p>
+<ul><li><strong>Accuracy.</strong> Aim for 98% success on simple tasks and 90% on multi-step tasks. Check whether at least 95% of requests needing cloud help get routed correctly.</li>
+<li><strong>Speed.</strong> Measure from the end of speech to the visible result. Report median and 95th percentile times. A second for routine actions is a goal.</li>
+<li><strong>Safety.</strong> Block unknown actions, confirm risky changes and respect unsaved work. Investigate any unintended action before release.</li></ul>
+<p>Merge the chosen adapter, export to GGUF and quantize to Q4_K_M. Retest with llama.cpp before switching over. Keep the previous model available for rollback.</p>
+</div></section><section id="progress"><div class="num">05 / Progress</div><div>
+<h2>Training checklist</h2>
+<div class="row" style="padding:10px 0;border:0"><strong id="count" aria-live="polite"></strong><span id="save" class="note">Other tasks save in this browser</span></div>
+<progress aria-label="Tasks completed"></progress>
+<p class="note">The count includes queued and backed-up commands with an interpretation and outcome. Redacted entries are excluded. Rotating recent history preserves this total.</p><div id="list">
+<label><input type="checkbox" checked>Choose the base model and define the training plan</label>
+<label><input type="checkbox" checked>Build and test the local command recorder</label>
+<label><input type="checkbox"><span id="records">Collect 500 commands · Automatic</span></label>
+<label><input type="checkbox">Benchmark the stock model and identify recurring errors</label>
+<label><input type="checkbox">Review corrections, remove sensitive details and split the dataset</label>
+<label><input type="checkbox">Review variations and format the records as JSONL</label>
+<label><input type="checkbox">Run a QLoRA trial if intent errors justify training</label>
+<label><input type="checkbox">Compare the tuned model with the original on unseen tasks</label>
+<label><input type="checkbox">Export to GGUF and retest speed and safety on Windows</label>
+<label><input type="checkbox">Enable the best model in Freefall and keep a rollback copy</label>
+</div></div></section>
+</main><footer><span>Freefall / Training guide</span><a href="#top">Back to top ↑</a></footer>
+<script>
+const records=[
+["Minimize this and open Spotify.","Chrome is active. Spotify is closed.","Minimize Chrome, then launch Spotify.",{active:"Chrome",spotify:"closed"},{route:"local",actions:[["minimize","Chrome"],["open","Spotify"]]}],
+["Close that one.","Two Chrome windows are open. Neither is selected.","Ask “Which Chrome window should I close?”",{windows:["Chrome 1","Chrome 2"],active:null},{route:"clarify",question:"Which Chrome window should I close?",actions:[]}],
+["Why is this code failing?","VS Code is showing an error.","Ask permission to share the relevant code and error with Luna or Terra.",{active:"VS Code",error_visible:true},{route:"cloud",requires_consent:true,context:["error","code_excerpt"],actions:[]}]
+];
+const buttons=document.querySelectorAll("button");
+function show(i){
+const [speech,state,result,context,completion]=records[i];
+buttons.forEach((b,j)=>b.setAttribute("aria-pressed",j===i));
+document.querySelectorAll("dd").forEach((d,j)=>d.textContent=["“"+speech+"”",state,result][j]);
+document.querySelector("pre").textContent=JSON.stringify({prompt:{transcript:speech,context},completion},null,2)
+}
+buttons.forEach((b,i)=>b.onclick=()=>show(i));show(0);
+const tasks=[...document.querySelectorAll('#list input')],meter=document.querySelector('#progress progress');
+meter.max=tasks.length;
+function update(){
+meter.value=tasks.filter(t=>t.checked).length;
+document.querySelector('#count').textContent=meter.value+' of '+tasks.length+' complete';
+}
+function warn(){document.querySelector('#save').textContent='Storage unavailable · Changes last until reload'}
+tasks.forEach((t,i)=>{
+if(i===2)return;const key='freefall:checklist:v1:'+i;
+try{const val=localStorage.getItem(key);if(val!==null)t.checked=val==='1'}catch{warn()}
+t.onchange=()=>{update();try{localStorage.setItem(key,t.checked?'1':'0')}catch{warn()}};
+});update();const auto=tasks[2];
+auto.disabled=true;
+async function refresh(){
+ if(document.hidden)return;
+ const status=document.querySelector('#sync');
+ try{
+ const response=await fetch('/freefall/progress',{cache:'no-store'});
+ if(!response.ok)throw Error();
+ const {count,at}=await response.json();
+ if(!Number.isSafeInteger(count)||count<0||!Number.isFinite(at))throw Error();
+ document.querySelector('#amount').textContent=count.toLocaleString()+' / 500';
+ document.querySelector('#collected').value=count;
+ status.textContent='Last sync · '+new Date(at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+ auto.checked=count>=500;
+ document.querySelector('#records').textContent='Collect 500 commands · '+count.toLocaleString()+' saved';
+ update();
+ }catch{status.textContent='Sync unavailable · Showing last known count';}
+}
+refresh();setInterval(refresh,120000);document.addEventListener('visibilitychange',refresh);</script></body></html>

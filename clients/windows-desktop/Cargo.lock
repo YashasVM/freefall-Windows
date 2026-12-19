@@ -1056,41 +1056,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-client-core"
-version = "0.2.0"
-dependencies = [
- "serde",
- "serde_json",
- "tungstenite",
-]
-
-[[package]]
-name = "freefall-desktop"
-version = "0.2.0"
-dependencies = [
- "cpal",
- "freefall-client-core",
- "freefall-windows",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "tempfile",
- "windows",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "freefall-windows"
-version = "0.2.0"
-dependencies = [
- "freefall-client-core",
- "windows",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2569,6 +2534,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661"
 dependencies = [
  "zerovec",
+]
+
+[[package]]
+name = "powerdive-client-core"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
+name = "powerdive-desktop"
+version = "0.2.0"
+dependencies = [
+ "cpal",
+ "powerdive-client-core",
+ "powerdive-windows",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "windows",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "powerdive-windows"
+version = "0.2.0"
+dependencies = [
+ "powerdive-client-core",
+ "windows",
 ]
 
 [[package]]

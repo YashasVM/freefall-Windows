@@ -122,6 +122,42 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
     out
 }
 
+/// Copy physical pixels into the reviewed virtual desktop. Gaps stay black.
+pub fn place_monitor(canvas: &mut Bgra, origin: [i32; 2], rect: [i32; 4], image: &Bgra) -> Result<(), String> {
+    let [left, top, right, bottom] = rect.map(i64::from);
+    let x = left - i64::from(origin[0]);
+    let y = top - i64::from(origin[1]);
+    if x < 0
+        || y < 0
+        || right - left != i64::from(image.width)
+        || bottom - top != i64::from(image.height)
+        || x + i64::from(image.width) > i64::from(canvas.width)
+        || y + i64::from(image.height) > i64::from(canvas.height)
+        || image.width == 0
+    {
+        return Err("capture: display bounds changed".into());
+    }
+    for (i, row) in image.data.chunks_exact(image.width as usize * 4).enumerate() {
+        let offset = ((y as usize + i) * canvas.width as usize + x as usize) * 4;
+        canvas.data[offset..offset + row.len()].copy_from_slice(row);
+    }
+    Ok(())
+}
+
+#[test]
+fn negative_origin_gaps_and_reused_rows() {
+    let mut canvas = Bgra::black(4, 2);
+    let mut src = Bgra::black(2, 1);
+    src.data[0] = 42;
+    place_monitor(&mut canvas, [-2, -1], [-2, -1, 0, 0], &src).unwrap();
+    place_monitor(&mut canvas, [-2, -1], [0, 0, 2, 1], &src).unwrap();
+    assert_eq!((canvas.data[0], canvas.data[8], canvas.data[24]), (42, 0, 42));
+    assert!(place_monitor(&mut canvas, [-2, -1], [0, 0, 3, 1], &src).is_err());
+    let mut out = vec![255; 128];
+    assert_eq!(write_bgr24(&src, &mut out), 8);
+    assert_eq!(out, [42, 0, 0, 0, 0, 0, 0, 0]);
+}
+
 /// Scale down to at most `max_width` wide (box filter), keeping the aspect.
 pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     if src.width <= max_width {
@@ -162,16 +198,28 @@ pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
 /// 24-bit BGR rows (GUID_WICPixelFormat24bppBGR), each padded to 4 bytes.
 /// Returns the stride and the buffer.
 pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
+    let mut out = Vec::new();
+    let stride = write_bgr24(src, &mut out);
+    (stride, out)
+}
+
+pub(crate) fn write_bgr24(src: &Bgra, out: &mut Vec<u8>) -> u32 {
     let stride = (src.width as usize * 3).div_ceil(4) * 4;
-    let mut out = vec![0u8; stride * src.height as usize];
-    for y in 0..src.height as usize {
-        for x in 0..src.width as usize {
-            let s = (y * src.width as usize + x) * 4;
-            let d = y * stride + x * 3;
-            out[d..d + 3].copy_from_slice(&src.data[s..s + 3]);
-        }
+    out.resize(stride * src.height as usize, 0);
+    if stride == 0 {
+        return 0;
     }
-    (stride as u32, out)
+    for (row, pixels) in out
+        .chunks_exact_mut(stride)
+        .zip(src.data.chunks_exact(src.width as usize * 4))
+    {
+        let (rgb, padding) = row.split_at_mut(src.width as usize * 3);
+        for (dst, src) in rgb.chunks_exact_mut(3).zip(pixels.chunks_exact(4)) {
+            dst.copy_from_slice(&src[..3]);
+        }
+        padding.fill(0);
+    }
+    stride as u32
 }
 
 #[cfg(test)]
@@ -207,6 +255,23 @@ mod tests {
         assert!(crop(&d, [0.0, 0.0], [10.0, 10.0, 5.0, 5.0]).is_err());
     }
 
+    #[test]
+    fn invisible_window_borders_are_cropped_without_shifting_the_button() {
+        let mut image = Bgra::black(48, 48);
+        let offset = 4 * (48 * 18 + 17);
+        image.data[offset] = 255;
+        let keep = [-100., 10., 32., 32.];
+        let out = composite(
+            keep,
+            &[Layer {
+                image: &image,
+                origin: [-107., 2.],
+                keep,
+            }],
+        );
+        assert_eq!(out.px(10, 10)[0], 255);
+        assert_eq!(out.px(17, 18)[0], 0);
+    }
     #[test]
     fn composite_holds_only_the_target_windows_on_black() {
         let red = solid(4, 4, [0, 0, 255]);

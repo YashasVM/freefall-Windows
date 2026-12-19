@@ -10,17 +10,17 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
-from freefall.config import Config
-from freefall.elements import ElementStore
-from freefall.live import Resolver, make_backend, match_ax
-from freefall.live.agent import LiveAgent, act_failed, voiced
-from freefall.live.base import LiveEvent, Usage, resample_pcm16
-from freefall.live.fake import FakeLiveBackend
-from freefall.live.gemini import GeminiLiveBackend, usage_from
-from freefall.live.openai import OpenAIRealtimeBackend
-from freefall.live.openai import usage_from as oa_usage
-from freefall.server.session import Session
-from freefall.types import Frame
+from powerdive.config import Config
+from powerdive.elements import ElementStore
+from powerdive.live import Resolver, make_backend, match_ax
+from powerdive.live.agent import LiveAgent, act_failed, voiced
+from powerdive.live.base import LiveEvent, Usage, resample_pcm16
+from powerdive.live.fake import FakeLiveBackend
+from powerdive.live.gemini import GeminiLiveBackend, usage_from
+from powerdive.live.openai import OpenAIRealtimeBackend
+from powerdive.live.openai import usage_from as oa_usage
+from powerdive.server.session import Session
+from powerdive.types import Frame
 
 FIXTURE = [
     dict(role="AXStaticText", value="Fixture", x=907, y=526, w=54, h=20),
@@ -93,7 +93,7 @@ class StubGeminiSession:
 
     async def recv_message(self):
         if not self.msgs:
-            from freefall.providers.base import ProviderError
+            from powerdive.providers.base import ProviderError
 
             raise ProviderError("closed")
         return self.msgs.pop(0)
@@ -155,7 +155,7 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
     # must not be handed to the proxy (the httpx clients and dexter skip it too).
     from python_socks.async_.asyncio import Proxy
 
-    from freefall.providers.openai_realtime import OpenAIRealtime
+    from powerdive.providers.openai_realtime import OpenAIRealtime
 
     monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:1080"})
     monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
@@ -180,7 +180,7 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
 
 def test_openai_session_update_has_tools_and_vad():
     b = OpenAIRealtimeBackend(api_key="k")
-    from freefall.live import TOOLS
+    from powerdive.live import TOOLS
 
     s = b.session_update("sys", TOOLS)["session"]
     assert {t["name"] for t in s["tools"]} == {"act", "find", "check", "say", "task", "draw"}
@@ -190,7 +190,7 @@ def test_openai_session_update_has_tools_and_vad():
 
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
 def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
-    from freefall.live.agent import LiveAgent
+    from powerdive.live.agent import LiveAgent
 
     # F = full screen, C = crop. Two small changes, a new screen, then a small change.
     screen = Image.new("RGB", (320, 160))
@@ -240,7 +240,7 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
     cm = AsyncMock()
     first, second = AsyncMock(), AsyncMock()
     cm.__aenter__.side_effect = [first, second]
-    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+    monkeypatch.setattr("powerdive.live.openai.connect", Mock(return_value=cm))
 
     async def run():
         backend = OpenAIRealtimeBackend(api_key="k")
@@ -282,7 +282,7 @@ def local_session():
 @pytest.mark.parametrize("in_flight", [False, True])
 def test_live_wakes_on_a_matching_table_but_uses_fresh_coordinates(monkeypatch, in_flight):
     # Make polling too late to pass, without relying on sub-250 ms scheduling.
-    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+    monkeypatch.setattr("powerdive.live.resolve.AX_POLL_S", 30)
 
     async def run():
         s, _ = local_session()
@@ -343,7 +343,7 @@ def test_provider_disconnect_releases_live_session_for_restart():
 
 
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
-    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+    monkeypatch.setattr("powerdive.live.resolve.AX_POLL_S", 30)
 
     async def run():
         store = ElementStore()
@@ -582,7 +582,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
     # An interrupted reply that reads like commands is only display text: it
     # never becomes a command, never reaches the safety gate, and the next
     # turn's tool call runs only its own line.
-    from freefall.safety.gate import SafetyGate
+    from powerdive.safety.gate import SafetyGate
 
     checked: list[str] = []
     real_check = SafetyGate.check
@@ -647,7 +647,7 @@ def test_scripted_models_need_dry_run_or_a_declared_target_app():
 
 
 def test_grounder_follows_the_provider_coordinate_space():
-    from freefall.live.resolve import ProviderGrounder
+    from powerdive.live.resolve import ProviderGrounder
 
     class Stub:
         def __init__(self, space, reply):
@@ -702,7 +702,7 @@ def test_act_failed_reads_only_the_trailing_outcome_not_a_quoted_name():
 def test_act_failed_counts_backslashes_before_a_quote():
     # quote() writes a name ending in a backslash as two backslashes and the
     # closing quote: that quote is not escaped, so the name stays one string.
-    from freefall.commands import quote
+    from powerdive.commands import quote
 
     for name in ["Send (ok) \\", "Send (ok)\\\\", "\\", '(ok) \\"']:
         line = f"press #3 (denied: risky element button {quote(name)} (not confirmed))"
@@ -867,7 +867,7 @@ def test_gemini_backend_resamples_audio_to_16khz():
 
 
 def test_live_agent_cancels_inflight_tool_on_tool_cancel():
-    from freefall.live.agent import LiveAgent
+    from powerdive.live.agent import LiveAgent
 
     started = asyncio.Event()
     cancelled = asyncio.Event()
@@ -974,3 +974,48 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_live_modalities_urls_and_vocabulary():
+    from powerdive.live.qwen import QwenOmniBackend
+
+    for speak, mode in ((False, "TEXT"), (True, "AUDIO")):
+        cfg = GeminiLiveBackend(api_key="k", speak=speak).config
+        assert cfg.response_modalities == (mode,) and cfg.output_audio_transcription == speak
+    for cls in (OpenAIRealtimeBackend, QwenOmniBackend):
+        assert cls(api_key="k", base_url="http://localhost:8888").url().startswith("ws://localhost:8888/")
+    backend = OpenAIRealtimeBackend(api_key="k", transcription_prompt="Editor, Save")
+    assert backend.session_update("", [])["session"]["audio"]["input"]["transcription"]["prompt"] == "Editor, Save"
+
+
+def test_live_audio_pump_survives_send_error():
+    async def run():
+        backend = FakeLiveBackend()
+        backend.send_audio = AsyncMock(side_effect=[OSError("disconnected"), None])
+        agent = LiveAgent(Mock(), backend, None, None)
+        for chunk in (silence(0.1), silence(0.1), None):
+            agent.audio_q.put_nowait(chunk)
+        await agent._audio()
+        assert backend.send_audio.await_count == 2
+        assert "disconnected" in agent.metrics.errors[0]
+
+    asyncio.run(run())
+
+
+def test_realtime_reconnect_replays_session_setup(monkeypatch):
+    async def run():
+        first, second = AsyncMock(), AsyncMock()
+        first.recv.side_effect = OSError("dropped")
+        second.recv.side_effect = [json.dumps({"type": "response.done"}), OSError("dropped")]
+        sockets = [AsyncMock(), AsyncMock()]
+        for cm, ws in zip(sockets, (first, second)):
+            cm.__aenter__.return_value = ws
+        monkeypatch.setattr("powerdive.live.openai.connect", Mock(side_effect=sockets))
+        backend = OpenAIRealtimeBackend(api_key="k", base_url="http://localhost", max_reconnects=1)
+        await backend.connect("instructions", [])
+        events = [ev.kind async for ev in backend.events()]
+        assert events == ["interrupted", "turn_complete", "error", "closed"]
+        assert backend.reconnects == 1 and first.send.await_args == second.send.await_args
+        await backend.close()
+
+    asyncio.run(run())

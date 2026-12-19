@@ -13,8 +13,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
 
 
 def test_keyboard_event_filtering():
-    from freefall._win32 import OUR_TAG
-    from freefall.act.interrupt_win import WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, KBDLLHOOKSTRUCT, key_event
+    from powerdive._win32 import OUR_TAG
+    from powerdive.act.interrupt_win import WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, KBDLLHOOKSTRUCT, key_event
 
     info = KBDLLHOOKSTRUCT(0x1B, 1, 0, 0, 0)
     assert key_event(WM_KEYDOWN, info) == ("key_down", 0x1B, False)
@@ -27,8 +27,8 @@ def test_keyboard_event_filtering():
 def test_mouse_event_filtering():
     from ctypes import wintypes
 
-    from freefall._win32 import OUR_TAG
-    from freefall.act import interrupt_win as I
+    from powerdive._win32 import OUR_TAG
+    from powerdive.act import interrupt_win as I
 
     info = I.MSLLHOOKSTRUCT(wintypes.POINT(10, 20), 0, 0, 0, 0)
     assert I.mouse_event(I.WM_MOUSEMOVE, info) == ("mouse_move", False)
@@ -44,8 +44,8 @@ def test_mouse_event_filtering():
 
 
 def test_esc_keycode_is_windows_vk_escape():
-    from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
-    from freefall.safety.killswitch import KillSwitch
+    from powerdive.act.interrupt import ESC_KEYCODE, UserInputMonitor
+    from powerdive.safety.killswitch import KillSwitch
 
     assert ESC_KEYCODE == 0x1B
     ks = KillSwitch()
@@ -57,8 +57,8 @@ def test_esc_keycode_is_windows_vk_escape():
 
 
 def test_hooks_install_and_stop_cleanly():
-    from freefall.act.interrupt import UserInputMonitor
-    from freefall.safety.killswitch import KillSwitch
+    from powerdive.act.interrupt import UserInputMonitor
+    from powerdive.safety.killswitch import KillSwitch
 
     mon = UserInputMonitor(KillSwitch()).start()
     try:
@@ -66,3 +66,17 @@ def test_hooks_install_and_stop_cleanly():
     finally:
         mon.stop()
     assert not mon._thread.is_alive()
+
+
+def test_worker_ignores_jitter_but_counts_cumulative_motion():
+    from queue import SimpleQueue
+    from types import SimpleNamespace
+    from powerdive.act.interrupt_win import _consume
+
+    events = SimpleQueue()
+    seen = []
+    for x in (0, 2, 4, 5, 8, 10):
+        events.put(("mouse_move", None, False, (x, 0), x))
+    events.put(None)
+    _consume(SimpleNamespace(handle=lambda *args, now: seen.append(now)), events)
+    assert seen == [5, 10]

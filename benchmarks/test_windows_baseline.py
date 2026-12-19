@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "benchmarks")]
 
 import windows_baseline as bench  # noqa: E402 -- test the selected source tree without installation
-from freefall import commands, instant  # noqa: E402
+from powerdive import commands, instant  # noqa: E402
 
 
 class BenchmarkTests(unittest.TestCase):

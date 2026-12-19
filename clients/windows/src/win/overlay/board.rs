@@ -1,8 +1,8 @@
 //! Overlay state in virtual desktop pixels. No window handle is trusted by
 //! name, position or z-order. Each mark stays attached to its original HWND.
 
-use freefall_client_core::draw::{Drawing, Feedback, Placement, PointPx, Rect, Shape};
-use freefall_client_core::protocol::AxElement;
+use powerdive_client_core::draw::{Drawing, Feedback, Placement, PointPx, Rect, Shape};
+use powerdive_client_core::protocol::AxElement;
 use std::time::{Duration, Instant};
 
 use Shape::*;
@@ -341,8 +341,8 @@ impl Board {
 mod tests {
     use super::*;
     use crate::win::overlay::paint::{Canvas, Graphics};
-    use freefall_client_core::lines::{Line as Command, parse};
-    use freefall_client_core::plan::Mapping;
+    use powerdive_client_core::lines::{Line as Command, parse};
+    use powerdive_client_core::plan::Mapping;
 
     fn drawing(s: &str) -> Drawing {
         let Command::Draw(spec) = parse(s).unwrap() else {

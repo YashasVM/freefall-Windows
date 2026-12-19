@@ -209,6 +209,22 @@ pub struct AxNode {
     pub children: Vec<AxNode>,
 }
 
+#[test]
+fn collapsed_controls_do_not_hide_visible_children() {
+    let binding = TargetBinding { pid: 1, start_time: 7 };
+    let mut parent = AxNode {
+        owner: Some(binding),
+        role: "button".into(),
+        ..Default::default()
+    };
+    parent.children.push(AxNode {
+        rect: [10, 10, 10, 10],
+        ..parent.clone()
+    });
+    let (table, _) = element_table(&[parent], binding, [100, 100]);
+    assert_eq!(table.len(), 1);
+    assert_eq!(table[0].x, 10);
+}
 pub const MAX_ELEMENTS: usize = 150;
 const CONTROLS: [&str; 13] = [
     "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
@@ -227,7 +243,8 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             return; // the whole subtree
         }
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
-        let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
+        let inside =
+            n.rect[2] > 0 && n.rect[3] > 0 && cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
             Some(if n.enabled { 0 } else { 1 })
         } else if CONTENT.contains(&n.role.as_str()) {

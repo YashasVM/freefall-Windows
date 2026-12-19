@@ -1,6 +1,6 @@
 # Windows desktop worker API
 
-Import `freefall_windows::desktop::{self, Mode, Scope, App, Config, Event, Session}`.
+Import `powerdive_windows::desktop::{self, Mode, Scope, App, Config, Event, Session}`.
 The shell owns the managed brain, provider selection, disclosure and consent.
 Keep one live Session on the Rust side. Start it only after consent and
 verification of the managed brain. Stop and join before changing provider,
@@ -16,7 +16,7 @@ pub enum Scope { Demo, Private(App), FullScreen { display: u32 } }
 pub struct Config { pub brain: String, pub mode: Mode, pub scope: Scope }
 // Mode::{DryRun, Guide, Background, Drive} re-exported from core.
 pub fn start(config: Config, emit: impl FnMut(Event) + Send + 'static) -> Result<Session, String>;
-pub fn start_with_transport<T: freefall_client_core::transport::Transport + Send + 'static>(
+pub fn start_with_transport<T: powerdive_client_core::transport::Transport + Send + 'static>(
     config: Config, transport: T, emit: impl FnMut(Event) + Send + 'static
 ) -> Result<Session, String>;
 #[derive(Default)]
@@ -26,7 +26,7 @@ pub struct Options {
     pub drive_consent: Option<DriveConsent>,
 }
 impl DriveConsent { pub fn for_app(app: App) -> Self; }
-pub fn start_with_options<T: freefall_client_core::transport::Transport + Send + 'static>(
+pub fn start_with_options<T: powerdive_client_core::transport::Transport + Send + 'static>(
     config: Config, transport: T, options: Options, emit: impl FnMut(Event) + Send + 'static
 ) -> Result<Session, String>;
 impl Session {
@@ -38,7 +38,7 @@ impl Session {
     pub fn is_finished(&self) -> bool;
     pub fn join(self) -> Result<(), String>;
 }
-// Payloads are freefall_client_core::protocol types, all Serialize.
+// Payloads are powerdive_client_core::protocol types, all Serialize.
 #[derive(Debug, Clone)]
 pub enum Event {
     Ready(SessionCreated),
@@ -153,11 +153,11 @@ into its queue. Check the subsequent observation to establish the outcome.
 
 ## Headless verification
 
-Set `FREEFALL_PYTHON` to the Python interpreter with the brain installed.
-Leave `FREEFALL_WINDOWS_E2E` unset on a user's desktop.
+Set `POWERDIVE_PYTHON` to the Python interpreter with the brain installed.
+Leave `POWERDIVE_WINDOWS_E2E` unset on a user's desktop.
 
 ```powershell
-cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-windows --lib --test desktop --test session_fake --test brain_platform --test brain_e2e --test spec
+cargo test --locked --manifest-path clients/Cargo.toml -p powerdive-client-core -p powerdive-windows --lib --test desktop --test session_fake --test brain_platform --test brain_e2e --test spec
 ```
 
 Run the opt-in native tests on an isolated interactive Windows runner, one

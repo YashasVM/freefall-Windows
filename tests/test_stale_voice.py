@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from freefall.audio import VoicePipeline
+from powerdive.audio import VoicePipeline
 
 RATE = 16_000
 SPEECH = b"\x40\x1f" * (RATE * 90 // 1000)
@@ -69,7 +69,7 @@ def test_input_failure_cancels_pending_partial():
     asyncio.run(scenario())
 
 
-def test_running_intent_callback_can_receive_final_before_finishing():
+def test_preparation_finishes_before_final():
     async def scenario():
         stt = DelayedPartial()
         stt.resume.set()
@@ -79,7 +79,8 @@ def test_running_intent_callback_can_receive_final_before_finishing():
 
         async def on_intent(_text):
             intent_started.set()
-            await final_seen.wait()
+            await asyncio.sleep(0)
+            assert not final_seen.is_set()
             intent_done.set()
 
         async def chunks():
@@ -92,10 +93,10 @@ def test_running_intent_callback_can_receive_final_before_finishing():
             stt,
             None,
             partial_every_s=0,
-            on_intent=on_intent,
+            on_prepare=on_intent,
             on_final=lambda _text: final_seen.set(),
         )
         await asyncio.wait_for(pipeline.run(chunks()), 3)
-        assert intent_done.is_set()
+        assert intent_done.is_set() and final_seen.is_set()
 
     asyncio.run(scenario())

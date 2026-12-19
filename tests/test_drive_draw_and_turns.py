@@ -11,12 +11,12 @@ import json
 
 import pytest
 
-from freefall.brain.prompt import DRAW_IN_APP, DRAW_SECTION, system_prompt
-from freefall.cli import _config_from_args, build_parser
-from freefall.config import DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS, Config, ConfigError, load_config
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import Session
-from freefall.types import Frame
+from powerdive.brain.prompt import DRAW_IN_APP, DRAW_SECTION, system_prompt
+from powerdive.cli import _config_from_args, build_parser
+from powerdive.config import DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS, Config, ConfigError, load_config
+from powerdive.providers.fake import FakeProvider
+from powerdive.server.session import Session
+from powerdive.types import Frame
 from test_brain import _clicks, _live, _screen_moves_after_each_action
 
 # ---------------------------------------------------------------- the prompt
@@ -85,7 +85,7 @@ def test_max_turns_from_the_config_file_env_and_cli_still_apply(tmp_path, monkey
     toml = tmp_path / "t.toml"
     toml.write_text("max_turns = 4\n", encoding="utf-8")
     assert load_config(toml).turns_for("drive") == 4
-    monkeypatch.setenv("FREEFALL_MAX_TURNS", "8")
+    monkeypatch.setenv("POWERDIVE_MAX_TURNS", "8")
     assert load_config(toml).turns_for("drive") == 8
     args = build_parser().parse_args(["run", "--config", str(toml), "--max-turns", "3", "--text", "x"])
     assert _config_from_args(args).turns_for("drive") == 3
@@ -196,3 +196,19 @@ def test_the_apps_esc_twice_stops_a_drive_task_with_the_default_turns():
 
     stopped, clicks = asyncio.run(run())
     assert stopped and clicks < DRIVE_MAX_TURNS
+
+
+def test_desktop_voice_replans_before_typing_after_a_missed_click(monkeypatch):
+    import brain_host
+
+    brain_host.as_brain_host(monkeypatch, "windows")
+    brain, provider, backend, _ = _live(
+        ['click 100 120\ntype "wrong window"\ndone "sent"\n', 'click 300 320\n', 'done "found"\n'],
+        desktop_voice=True, platform="windows", early_done_threshold=None, verify_done=False,
+    )
+    result = asyncio.run(brain.run("focus search"))
+    assert _clicks(backend) == 2
+    assert len(provider.calls) == 3
+    assert "No visible screen change" in provider.calls[1]["messages"][1].content
+    assert not any(event.kind == "unicode" for event in backend.posted)
+    assert result.summary == "found"

@@ -1,6 +1,6 @@
-# Freefall repository layout and the Windows and Linux clients
+# Powerdive repository layout and the Windows and Linux clients
 
-Freefall has one brain and one client per OS. The brain (Python) plans. Each
+Powerdive has one brain and one client per OS. The brain (Python) plans. Each
 client captures the screen, reads accessibility, and acts. They speak one
 protocol, written down in `protocol/` and checked against every
 implementation by tests.
@@ -8,17 +8,17 @@ implementation by tests.
 ## Layout
 
 ```
-src/freefall/          Python brain
+src/powerdive/          Python brain
 tests/                     brain tests
 app/                       macOS client (Swift app, headless client, FixtureApp)
 clients/
   core/                    Rust: protocol, session, safety, privacy, fakes (Windows and Linux)
-  windows/                 Rust: Windows backends and the freefall-windows binary
-  linux/                   Rust: Linux backends and the freefall-linux binary
+  windows/                 Rust: Windows backends and the powerdive-windows binary
+  linux/                   Rust: Linux backends and the powerdive-linux binary
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
   Cargo.toml, Cargo.lock   Rust workspace, every dependency pinned
 protocol/
-  freefall-protocol.v1.json   the protocol as JSON Schema (2020-12)
+  powerdive-protocol.v1.json   the protocol as JSON Schema (2020-12)
   README.md
 pyproject.toml             builds the brain
 Makefile                   one target per part
@@ -48,7 +48,7 @@ Try a client against a local brain with the fakes:
 
 ```
 make brain        # terminal 1: ws://127.0.0.1:8765/v1/session
-cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- --fake --text "show me a dry run"
+cargo run --manifest-path clients/Cargo.toml -p powerdive-windows -- --fake --text "show me a dry run"
 ```
 
 ## Why Rust for Windows and Linux
@@ -118,5 +118,5 @@ real Linux, see `clients/README.md`):
 
 The Windows key and pointer mapping (`clients/windows/src/keys.rs`) is ported
 from the Windows port in the aievolutionpl/Voice-control-agent fork
-(`src/freefall/act/windows.py`, MIT,
+(`src/powerdive/act/windows.py`, MIT,
 https://github.com/aievolutionpl/Voice-control-agent/blob/main/LICENSE).

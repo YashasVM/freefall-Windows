@@ -38,7 +38,7 @@ function Read-Property([string] $Name) {
 }
 $Product = Read-Property ProductCode
 $Version = Read-Property ProductVersion
-if ((Read-Property ProductName) -ne 'Freefall Windows') { throw 'unexpected product' }
+if ((Read-Property ProductName) -ne 'Powerdive') { throw 'unexpected product' }
 if ((Read-Property UpgradeCode) -ne '{8A8B4EC6-F11C-4E5F-AE24-C7249787A897}') { throw 'unexpected upgrade identity' }
 [Runtime.InteropServices.Marshal]::ReleaseComObject($database) | Out-Null
 [Runtime.InteropServices.Marshal]::ReleaseComObject($installer) | Out-Null
@@ -58,7 +58,7 @@ if ($UpgradeMsiPath) {
 }
 $Registry = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
 if (Test-Path -LiteralPath $Registry) { throw 'Product is already installed; refusing to replace it.' }
-$Install = Join-Path $env:ProgramFiles ("Freefall Test " + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$Install = Join-Path $env:ProgramFiles ("Powerdive Test " + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $results = [Collections.Generic.List[object]]::new()
 $installed = $false
 function Run-Msi([string] $Name, [string[]] $Arguments, [switch] $ExpectFailure) {
@@ -78,16 +78,16 @@ try {
   $installed = $true
   if (-not (Test-Path -LiteralPath $Registry)) { throw 'installation did not register product' }
   $Python = Join-Path $Install 'brain\python\python.exe'
-  $Desktop = Join-Path $Install 'freefall-desktop.exe'
-  foreach ($file in $Python, $Desktop, (Join-Path $Install 'bin\freefall-windows.exe')) {
+  $Desktop = Join-Path $Install 'powerdive-desktop.exe'
+  foreach ($file in $Python, $Desktop, (Join-Path $Install 'bin\powerdive-windows.exe')) {
     if (-not (Test-Path -LiteralPath $file)) { throw "missing installed file: $file" }
   }
-  & $Python -I -B -c "import freefall, win32security, onnxruntime, onnx_asr; print('Installed brain and local speech OK')"
+  & $Python -I -B -c "import powerdive, win32security, onnxruntime, onnx_asr; print('Installed brain and local speech OK')"
   if ($LASTEXITCODE -ne 0) { throw 'installed runtime smoke test failed' }
   & powershell.exe -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'test-desktop-ui.ps1') -Executable $Desktop -OutputDirectory (Join-Path $Output 'desktop') -IsolatedMachine
   if ($LASTEXITCODE -ne 0) { throw 'installed desktop UI smoke test failed' }
   # Remove only our disposable install's launcher to verify Windows Installer repairs it.
-  $Launcher = Join-Path $Install 'freefall-brain.cmd'
+  $Launcher = Join-Path $Install 'powerdive-brain.cmd'
   if (-not ([IO.Path]::GetFullPath($Launcher).StartsWith($Install + '\', [StringComparison]::OrdinalIgnoreCase))) {
     throw 'repair fixture path escaped install root'
   }

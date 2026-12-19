@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "controller-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[[bin]]
+name = "controller-bench"
+test = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+powerdive-client-core = { path = "../../clients/core" }
+powerdive-windows = { path = "../../clients/windows" }
+serde_json = "=1.0.157"
+
+[profile.release]
+strip = true
+

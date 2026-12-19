@@ -4,12 +4,12 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use powerdive_client_core::privacy::{ProcessProbe, WindowInfo};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, STILL_ACTIVE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
@@ -34,9 +34,8 @@ fn open(pid: u32) -> Option<Process> {
     if pid == 0 {
         return None;
     }
-    // SAFETY: query access plus SYNCHRONIZE (to tell a live process from an
-    // exited one); the handle is owned by Process.
-    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) }
+    // SAFETY: Process owns the returned query-only handle.
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
         .ok()
         .map(Process)
 }
@@ -45,11 +44,10 @@ fn open(pid: u32) -> Option<Process> {
 /// pid is gone, has exited, or cannot be opened.
 pub fn start_time(pid: u32) -> Option<u64> {
     let p = open(pid)?;
-    // A process object outlives its process while anyone holds a handle.
-    // Signalled means exited. (GetProcessTimes' exit time is undefined while
-    // the process runs, so it cannot answer this.)
-    // SAFETY: a zero timeout wait on a handle we own.
-    if unsafe { WaitForSingleObject(p.0, 0) } != WAIT_TIMEOUT {
+    let mut code = 0;
+    // SAFETY: a live query handle and writable exit code.
+    unsafe { GetExitCodeProcess(p.0, &mut code) }.ok()?;
+    if code != STILL_ACTIVE.0 as u32 {
         return None;
     }
     let (mut created, mut exited, mut kernel, mut user) = (
@@ -160,6 +158,8 @@ pub(super) fn raw_window(h: HWND) -> RawWindow {
         let mut cloaked = 0u32;
         let cloaked =
             DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4).is_ok() && cloaked != 0;
+        let mut window = RECT::default();
+        let valid = GetWindowRect(h, &mut window).is_ok();
         let mut r = RECT::default();
         if DwmGetWindowAttribute(
             h,
@@ -169,7 +169,7 @@ pub(super) fn raw_window(h: HWND) -> RawWindow {
         )
         .is_err()
         {
-            let _ = GetWindowRect(h, &mut r);
+            r = window;
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let class = class_name(h);
@@ -180,11 +180,12 @@ pub(super) fn raw_window(h: HWND) -> RawWindow {
             hosted: hosted(h, &class),
             frame_host: frame_host(pid, &class),
             class,
-            visible: IsWindowVisible(h).as_bool(),
+            visible: valid && IsWindowVisible(h).as_bool(),
             cloaked,
             iconic: IsIconic(h).as_bool(),
             tool: ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
-            bounds: [r.left, r.top, r.right, r.bottom],
+            window_rect: [window.left, window.top, window.right, window.bottom],
+            extended_bounds: [r.left, r.top, r.right, r.bottom],
         }
     }
 }
@@ -194,6 +195,38 @@ pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
 }
 
+pub(super) fn foreground(region: [f64; 4]) -> Option<powerdive_client_core::backend::Foreground> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: read-only snapshot, checked again after resolving hosted windows.
+    let h = unsafe { GetForegroundWindow() };
+    if h.0.is_null() {
+        return None;
+    }
+    let w = raw_window(h);
+    let [x, y, width, height] = region;
+    let [l, t, r, b] = w.extended_bounds.map(f64::from);
+    if !w.on_screen() || l >= x + width || t >= y + height || r <= x || b <= y {
+        return None;
+    }
+    let (pid, root) = winlist::owner(&w);
+    if pid == std::process::id() || (w.frame_host && root == w.hwnd) || pid_of(hwnd(root)) != pid {
+        return None;
+    }
+    let owner = powerdive_client_core::privacy::TargetBinding {
+        pid,
+        start_time: start_time(pid)?,
+    };
+    if !super::input::in_front(owner) || unsafe { GetForegroundWindow() } != h {
+        return None;
+    }
+    Some(powerdive_client_core::backend::Foreground {
+        owner,
+        window: w.hwnd,
+        root,
+        bounds: w.extended_bounds,
+    })
+}
+
 /// The real process probe for the frame guard.
 pub struct WinProbe;
 
@@ -201,6 +234,92 @@ impl ProcessProbe for WinProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         start_time(pid)
     }
+}
+
+// The workspace windows projection omits WDK ProcessBasicInformation and
+// Win32_Security. Keep these two query-only ABI bindings local.
+#[repr(C)]
+#[derive(Default)]
+struct BasicInfo {
+    exit_status: i32,
+    peb: usize,
+    affinity: usize,
+    priority: i32,
+    pid: usize,
+    parent: usize,
+}
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        class: u32,
+        info: *mut BasicInfo,
+        size: u32,
+        returned: *mut u32,
+    ) -> i32;
+}
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process: HANDLE, access: u32, token: *mut HANDLE) -> BOOL;
+    fn GetTokenInformation(token: HANDLE, class: u32, value: *mut u32, size: u32, returned: *mut u32) -> BOOL;
+}
+fn elevated(pid: u32) -> Option<bool> {
+    let process = open(pid)?;
+    let mut token = HANDLE::default();
+    // SAFETY: TOKEN_QUERY only. TokenElevation writes one DWORD, and the
+    // token handle is closed before returning on either result.
+    unsafe {
+        if !OpenProcessToken(process.0, 8, &mut token).as_bool() {
+            return None;
+        }
+        let mut flag = 0;
+        let mut len = 0;
+        let ok = GetTokenInformation(token, 20, &mut flag, 4, &mut len);
+        let _ = CloseHandle(token);
+        ok.as_bool().then_some(flag != 0)
+    }
+}
+pub(super) fn check_input_access(pid: u32) -> Result<(), String> {
+    input_access(elevated(pid), elevated(std::process::id()))
+}
+fn input_access(target: Option<bool>, caller: Option<bool>) -> Result<(), String> {
+    if target == Some(true) && caller == Some(false) {
+        return Err("input: Windows UIPI blocks input to an elevated application".into());
+    }
+    Ok(())
+}
+
+pub(super) fn webview(target: powerdive_client_core::privacy::TargetBinding, pid: u32) -> bool {
+    crate::uia::webview_descendant(target, pid, |id| {
+        let p = open(id)?;
+        let mut info = BasicInfo::default();
+        // SAFETY: ProcessBasicInformation (0) fills the native, pointer-sized layout above.
+        if unsafe { NtQueryInformationProcess(p.0, 0, &mut info, size_of::<BasicInfo>() as u32, std::ptr::null_mut()) }
+            < 0
+            || info.pid != id as usize
+        {
+            return None;
+        }
+        Some((info.parent as u32, start_time(id)?, image_path(id)?))
+    }) && start_time(target.pid) == Some(target.start_time)
+}
+
+pub(super) fn memo_webview(target: powerdive_client_core::privacy::TargetBinding) -> impl FnMut(u32) -> bool {
+    let mut seen = std::collections::HashMap::new();
+    move |id| {
+        let Some(time) = start_time(id) else {
+            return false;
+        };
+        *seen.entry((id, time)).or_insert_with(|| webview(target, id))
+    }
+}
+#[test]
+fn own_process_has_matching_input_privileges() {
+    let message = input_access(Some(true), Some(false)).unwrap_err();
+    assert!(message.contains("UIPI") && message.contains("elevated"));
+    assert!(input_access(Some(true), Some(true)).is_ok());
+    assert!(elevated(std::process::id()).is_some());
+    assert!(check_input_access(std::process::id()).is_ok());
 }
 
 #[cfg(test)]

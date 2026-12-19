@@ -6,11 +6,11 @@ synthetic field and invokes its button. The fixture's stdout independently confi
 the exact value. It does not use a model, planner, safety gate or desktop shell.
 
 ```powershell
-cargo build --release --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-fixture
+cargo build --release --locked --manifest-path clients/Cargo.toml -p powerdive-windows --bin powerdive-fixture
 cargo build --release --locked --manifest-path benchmarks/native/Cargo.toml
-$fixture = (Resolve-Path clients/target/release/freefall-fixture.exe).Path
+$fixture = (Resolve-Path clients/target/release/powerdive-fixture.exe).Path
 $revision = git rev-parse HEAD
-benchmarks/native/target/release/freefall-native-benchmark.exe --allow-desktop $fixture windows-port $revision > native.json
+benchmarks/native/target/release/powerdive-native-benchmark.exe --allow-desktop $fixture windows-port $revision > native.json
 python benchmarks/summarize_native.py native.json
 ```
 

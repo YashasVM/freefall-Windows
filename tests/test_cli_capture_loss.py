@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from freefall import cli, providers
-from freefall.act import backend
-from freefall.act.quartz import DryRunBackend
-from freefall.capture import backends, displays
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.telemetry import read_run
-from freefall.types import DisplayGeometry
+from powerdive import cli, providers
+from powerdive.act import backend
+from powerdive.act.backend import DryRunBackend
+from powerdive.capture import backends, displays
+from powerdive.config import Config
+from powerdive.providers.fake import FakeProvider
+from powerdive.telemetry import read_run
+from powerdive.types import DisplayGeometry
 
 
 @pytest.mark.parametrize("when", ["startup", "between turns", "during turn"])

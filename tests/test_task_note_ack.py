@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall.config import Config
-from freefall.server.session import Session
-from freefall.types import Frame
+from powerdive.config import Config
+from powerdive.server.session import Session
+from powerdive.types import Frame
 
 
 @asynccontextmanager

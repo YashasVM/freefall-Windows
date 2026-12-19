@@ -20,9 +20,9 @@ def signed32(value: int) -> int:
 
 @pytest.fixture
 def backend(monkeypatch):
-    from freefall.act.windows import WindowsBackend
+    from powerdive.act.windows import WindowsBackend
 
-    monkeypatch.setattr("freefall.act.windows.time", SimpleNamespace(sleep=lambda _s: None))
+    monkeypatch.setattr("powerdive.act.windows.time", SimpleNamespace(sleep=lambda _s: None))
     instance = WindowsBackend.__new__(WindowsBackend)
     instance._user32 = SimpleNamespace(MapVirtualKeyW=lambda vk, mode: 30)
     instance._virtual_screen = lambda: (0, 0, 1920, 1080)
@@ -33,15 +33,15 @@ def backend(monkeypatch):
 
 @windows_only
 def test_input_struct_layout_matches_win32():
-    from freefall.act import windows as W
+    from powerdive.act import windows as W
 
     expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
     assert ctypes.sizeof(W.INPUT) == expected
 
 
 def test_key_map_covers_shared_key_names():
-    from freefall.act import windows as W
-    from freefall.act.keys import KEY_CODES
+    from powerdive.act import windows as W
+    from powerdive.act.keys import KEY_CODES
 
     assert set(KEY_CODES) - set(W.VK_NAMES) == {"fn"}
     assert W.VK_NAMES["a"] == 0x41 and W.VK_NAMES["7"] == 0x37
@@ -51,21 +51,21 @@ def test_key_map_covers_shared_key_names():
 
 
 def test_normalize_absolute_handles_multi_monitor_and_clamps():
-    from freefall.act.windows import normalize_absolute
+    from powerdive.act.windows import normalize_absolute
 
-    assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (0, 0)
-    assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (65535, 65535)
+    assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (17, 30)
+    assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (65518, 65505)
     assert normalize_absolute(0, 0, -1920, -200, 3200, 1280) == (
-        round(1920 * 65535 / 3199),
-        round(200 * 65535 / 1279),
+        int(1920.5 * 65536 / 3200),
+        int(200.5 * 65536 / 1280),
     )
     assert normalize_absolute(-9999, 9999, 0, 0, 1920, 1080) == (0, 65535)
 
 
 def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
-    from freefall.act import windows as W
-    from freefall._win32 import OUR_TAG
-    from freefall.act.events import OSEvent
+    from powerdive.act import windows as W
+    from powerdive._win32 import OUR_TAG
+    from powerdive.act.events import OSEvent
 
     b, sent = backend
     b.post(OSEvent("mouse_move", 959.5, 539.5))
@@ -79,8 +79,8 @@ def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
 
 
 def test_mouse_buttons_and_double_click(backend):
-    from freefall.act import windows as W
-    from freefall.act.events import OSEvent
+    from powerdive.act import windows as W
+    from powerdive.act.events import OSEvent
 
     b, sent = backend
     b.post(OSEvent("mouse_down", 10, 20, button="right"))
@@ -94,8 +94,8 @@ def test_mouse_buttons_and_double_click(backend):
 
 
 def test_scroll_directions_and_wheel_units(backend):
-    from freefall.act import windows as W
-    from freefall.act.events import OSEvent
+    from powerdive.act import windows as W
+    from powerdive.act.events import OSEvent
 
     b, sent = backend
     b.post(OSEvent("scroll", 10, 20, dx=-2, dy=-3))  # CG: dy -3 = down, dx -2 = right
@@ -108,9 +108,9 @@ def test_scroll_directions_and_wheel_units(backend):
 
 
 def test_key_events_use_virtual_keys_scan_codes_and_tags(backend):
-    from freefall.act import windows as W
-    from freefall._win32 import OUR_TAG
-    from freefall.act.events import OSEvent
+    from powerdive.act import windows as W
+    from powerdive._win32 import OUR_TAG
+    from powerdive.act.events import OSEvent
 
     b, sent = backend
     b.post(OSEvent("key_down", keycode=55, key="cmd"))
@@ -128,9 +128,9 @@ def test_key_events_use_virtual_keys_scan_codes_and_tags(backend):
 
 
 def test_unicode_types_utf16_code_units_without_layout(backend):
-    from freefall.act import windows as W
-    from freefall._win32 import OUR_TAG
-    from freefall.act.events import OSEvent
+    from powerdive.act import windows as W
+    from powerdive._win32 import OUR_TAG
+    from powerdive.act.events import OSEvent
 
     b, sent = backend
     b.post(OSEvent("unicode", text="a\U0001f600"))
@@ -145,8 +145,8 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
 
 
 def test_send_input_failure_surfaces_uipi(monkeypatch):
-    from freefall.act.windows import WindowsBackend
-    from freefall.act.events import OSEvent
+    from powerdive.act.windows import WindowsBackend
+    from powerdive.act.events import OSEvent
 
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 0, raising=False)
     b = WindowsBackend.__new__(WindowsBackend)
@@ -161,9 +161,51 @@ def test_send_input_failure_surfaces_uipi(monkeypatch):
 
 @windows_only
 def test_backend_factory_selects_by_platform():
-    from freefall.act.backend import make_input_backend
-    from freefall.act.quartz import DryRunBackend
-    from freefall.act.windows import WindowsBackend
+    from powerdive.act.backend import make_input_backend
+    from powerdive.act.backend import DryRunBackend
+    from powerdive.act.windows import WindowsBackend
 
     assert isinstance(make_input_backend(False), DryRunBackend)
     assert isinstance(make_input_backend(True), WindowsBackend)
+
+
+def test_tab_and_newlines_are_virtual_keys(backend):
+    from powerdive.act.events import OSEvent
+
+    b, sent = backend
+    b.post(OSEvent("unicode", text="\t\r\n\n\r"))
+    assert [i.ki.wVk for i in sent[-1]] == [9, 9, 13, 13, 13, 13, 13, 13]
+
+
+def test_layout_shift_is_paired_and_held_shift_is_preserved(backend):
+    from powerdive.act.events import OSEvent
+
+    b, sent = backend
+    b._user32.GetForegroundWindow = lambda: 123
+    b._user32.GetWindowThreadProcessId = lambda window, pid: 42
+    b._user32.GetKeyboardLayout = lambda thread: thread
+    b._user32.VkKeyScanExW = lambda key, layout: 0x1BB
+    for kind in ("key_down", "key_up"):
+        b.post(OSEvent(kind, key="+"))
+    assert [[i.ki.wVk for i in events] for events in sent] == [[0xA0, 0xBB], [0xBB, 0xA0]]
+    b.post(OSEvent("key_down", key="shift"))
+    b.post(OSEvent("key_down", key="+"))
+    b.post(OSEvent("key_up", key="+"))
+    assert [len(events) for events in sent[-2:]] == [1, 1]
+
+
+def test_release_retries_only_failed_keys():
+    from powerdive.act.executor import Executor
+    from powerdive.act.events import plan_events
+    from powerdive.clock import SessionClock
+    from powerdive.commands import parse_line
+
+    def post(event):
+        if event.key == "shift":
+            raise OSError("input failed")
+
+    executor = Executor(SimpleNamespace(post=post), SessionClock())
+    executor.held.keys = ["shift", "control"]
+    assert [e.key for e in plan_events(parse_line("press shift+a"), None, executor.held)] == ["a", "a"]
+    executor.release_all()
+    assert executor.held.keys == ["shift"]

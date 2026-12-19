@@ -17,11 +17,11 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, WINDOWS_BACKGROUND_HINT, system_prompt
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
-from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
+from powerdive.brain.prompt import BACKGROUND_HINT, WINDOWS_BACKGROUND_HINT, system_prompt
+from powerdive.decide.fake import FakeDecider
+from powerdive.providers.fake import FakeProvider
+from powerdive.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
+from powerdive.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
 
@@ -30,7 +30,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from freefall.commands import GUIDE_VERBS, MUTATING, Command, grid_to_frame, parse_line
+from powerdive.commands import GUIDE_VERBS, MUTATING, Command, grid_to_frame, parse_line
 
 
 def planner(monkeypatch, turns, seen):
@@ -42,7 +42,7 @@ def planner(monkeypatch, turns, seen):
             for line in turns[min(len(seen), len(turns)) - 1]:
                 yield line + "\n"
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: Planner())
     monkeypatch.setenv(
         "OPENROUTER_API_KEY", "test-key"
     )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
@@ -122,7 +122,7 @@ def test_refusal_gets_a_retry_even_if_early_step_done_would_pass(monkeypatch, fi
     # known refusal, including one after a successful click in the same turn.
     seen, lines = [], []
     planner(monkeypatch, [first, ['open "Safari"', 'done "opened Safari"']], seen)
-    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"step_done": 0.95}))
+    monkeypatch.setattr("powerdive.server.session.get_decider", lambda *_: FakeDecider({"step_done": 0.95}))
 
     async def request(key, kind, timeout, *, cmds):
         line = cmds[0]["line"]
@@ -165,7 +165,7 @@ def test_refusals_in_a_row_are_capped(monkeypatch):
 @pytest.mark.parametrize(
     "mode, error",
     [
-        ("drive", "no_target_app"),  # the real pointer and keyboard: fail closed
+        ("drive", "something new"),  # unknown errors still stop drive mode
         ("background", "target_changed"),  # held input was released: not something to retry blindly
         ("background", "something new"),
     ],
@@ -191,16 +191,16 @@ def test_recoverable_table_and_prompts():
     assert recoverable("no_target_app", "background") == RECOVERY_HINTS["no_target_app"]
     assert recoverable("off_target_app", "background") and recoverable("open_not_found", "dry-run")
     assert recoverable("element_disabled: Save", "background") == RECOVERY_HINTS["element_disabled"]
-    for mode in ("drive", "guide"):
-        assert recoverable("no_target_app", mode) is None
+    assert recoverable("no_target_app", "drive") == RECOVERY_HINTS["no_target_app"]
+    assert recoverable("no_target_app", "guide") is None
     for error in ("stale_target", "open_failed", "", None, "deny"):
         assert recoverable(error, "background") is None
     # The terminal runner has no open command: its prompt is unchanged.
     assert "cmd+space opens Spotlight" in system_prompt(platform="macos")
     app = system_prompt(platform="macos", app_client=True)
     assert "Spotlight (cmd+space)" in app and "cmd+tab switches apps" not in app
-    for platform in ("windows", "linux"):
-        assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
+    assert system_prompt(platform="linux", app_client=True) == system_prompt(platform="linux")
+    assert "Stay in the selected app." in system_prompt(platform="windows", app_client=True)
     assert system_prompt(platform="macos", app_client=True, guide=True) == system_prompt(platform="macos", guide=True)
 
 
@@ -341,7 +341,7 @@ def test_copy_sends_the_region_of_the_frame_as_a_picture(monkeypatch):
             img = Image.open(BytesIO(base64.b64decode(c["image"]["png"])))
             assert img.format == "PNG" and img.size == (50, 40) == (c["image"]["width"], c["image"]["height"])
             await ack(ws, c)
-            # The user's clipboard was replaced: Freefall says so.
+            # The user's clipboard was replaced: Powerdive says so.
             assert (await until(ws, "say"))["text"] == CLIPBOARD_NOTICE
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
             await until(ws, "task.updated", state="done")

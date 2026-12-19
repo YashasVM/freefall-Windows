@@ -5,15 +5,17 @@ mod board;
 mod guard;
 mod paint;
 mod panel;
+mod pointer;
+pub use pointer::Pointer;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::draw::{Drawing, Feedback, Overlay, PointPx, Rect, Shape};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::safety::StopToken;
+use powerdive_client_core::draw::{Drawing, Feedback, Overlay, PointPx, Rect, Shape};
+use powerdive_client_core::privacy::TargetBinding;
+use powerdive_client_core::safety::StopToken;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -80,15 +82,15 @@ impl Renderer {
         let exit = StopToken::default();
         let worker_exit = exit.clone();
         let worker = thread::Builder::new()
-            .name("freefall-guide".into())
+            .name("powerdive-guide".into())
             .spawn(move || {
                 let init = || {
-                    super::init()?;
+                    let com = super::init()?;
                     let graphics = paint::Graphics::start()?;
                     let guard = Guard::new().map_err(|e| format!("overlay accessibility: {e}"))?;
-                    Ok::<_, String>((graphics, guard))
+                    Ok::<_, String>((graphics, guard, com))
                 };
-                let (_graphics, guard) = match init() {
+                let (_graphics, guard, _com) = match init() {
                     Ok(v) => v,
                     Err(e) => {
                         let _ = ready.send(Err(e));
@@ -544,15 +546,15 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::draw::Placement;
-    use freefall_client_core::lines::{Line as Command, parse};
+    use powerdive_client_core::draw::Placement;
+    use powerdive_client_core::lines::{Line as Command, parse};
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> winlist::RawWindow {
         winlist::RawWindow {
             hwnd,
             pid,
             visible: true,
-            bounds,
+            extended_bounds: bounds,
             ..Default::default()
         }
     }

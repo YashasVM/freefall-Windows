@@ -15,7 +15,7 @@ use windows::core::w;
 use super::board::Window;
 use super::paint::Canvas;
 
-const CLASS: windows::core::PCWSTR = w!("Freefall.Guide.v1");
+const CLASS: windows::core::PCWSTR = w!("Powerdive.Guide.v1");
 
 extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
@@ -51,6 +51,7 @@ pub(super) struct Panel {
 enum ZAction {
     None,
     ShowOnly,
+    Topmost,
     NoTopmost,
     After { hwnd: isize, demote: bool },
 }
@@ -66,6 +67,7 @@ fn z_order_plan(
     panel_visible: bool,
 ) -> ZAction {
     match prev {
+        None if target_topmost => ZAction::Topmost,
         None => ZAction::NoTopmost,
         Some((h, _)) if h == panel => {
             if !target_topmost && panel_topmost {
@@ -105,7 +107,7 @@ impl Panel {
             let hwnd = CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
                 CLASS,
-                w!("Freefall Guide"),
+                w!("Powerdive Guide"),
                 WS_POPUP,
                 0,
                 0,
@@ -133,6 +135,28 @@ impl Panel {
     }
 
     pub fn show(&mut self, w: &Window) -> Result<(), String> {
+        self.upload(w)?;
+        self.position(w)
+    }
+
+    pub fn float(&mut self, w: &Window) -> Result<(), String> {
+        self.upload(w)?;
+        // SAFETY: only our click-through, non-activating assistant HWND.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn upload(&mut self, w: &Window) -> Result<(), String> {
         let pos = POINT {
             x: w.clip[0] as i32,
             y: w.clip[1] as i32,
@@ -164,16 +188,17 @@ impl Panel {
             .map_err(|e| format!("overlay surface: {e}"))?;
             if !self.protected {
                 SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE)
+                    .or_else(|_| SetWindowDisplayAffinity(self.hwnd, WDA_MONITOR))
                     .map_err(|e| format!("overlay capture exclusion: {e}"))?;
                 let mut affinity = 0;
                 GetWindowDisplayAffinity(self.hwnd, &mut affinity).map_err(|e| e.to_string())?;
-                if affinity != WDA_EXCLUDEFROMCAPTURE.0 {
+                if affinity != WDA_EXCLUDEFROMCAPTURE.0 && affinity != WDA_MONITOR.0 {
                     return Err("overlay capture exclusion unavailable".into());
                 }
                 self.protected = true;
             }
         }
-        self.position(w)
+        Ok(())
     }
 
     /// Immediately above this HWND, below any occluding app. Never force a
@@ -201,9 +226,21 @@ impl Panel {
                     SetWindowPos(self.hwnd, None, 0, 0, 0, 0, base | SWP_SHOWWINDOW | SWP_NOZORDER)
                         .map_err(|e| format!("overlay position: {e}"))?;
                 }
-                ZAction::NoTopmost => {
-                    SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, base | SWP_SHOWWINDOW)
-                        .map_err(|e| format!("overlay position: {e}"))?;
+                ZAction::Topmost | ZAction::NoTopmost => {
+                    SetWindowPos(
+                        self.hwnd,
+                        Some(if matches!(action, ZAction::Topmost) {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_NOTOPMOST
+                        }),
+                        0,
+                        0,
+                        0,
+                        0,
+                        base | SWP_SHOWWINDOW,
+                    )
+                    .map_err(|e| format!("overlay position: {e}"))?;
                 }
                 ZAction::After { hwnd, demote } => {
                     if demote {
@@ -348,6 +385,6 @@ mod tests {
         );
         // No window above target: stay in normal band.
         assert_eq!(z_order_plan(false, None, PANEL, false, false), ZAction::NoTopmost);
-        assert_eq!(z_order_plan(true, None, PANEL, false, false), ZAction::NoTopmost);
+        assert_eq!(z_order_plan(true, None, PANEL, false, false), ZAction::Topmost);
     }
 }

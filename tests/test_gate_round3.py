@@ -20,12 +20,12 @@ import json
 
 import pytest
 
-from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.decide.local import risky
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
+from powerdive.commands import Command, parse_line
+from powerdive.decide.fake import FakeDecider
+from powerdive.decide.local import risky
+from powerdive.elements import parse_table
+from powerdive.providers.fake import FakeProvider
+from powerdive.safety.gate import SafetyGate
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -66,9 +66,9 @@ async def replay(
     task. `on_cmd(ws, cmd, ran)` runs after each command is acknowledged.
     Returns (lines run, confirmations); every confirmation is refused. With
     `until_ran`, returns as soon as that line ran."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": step_done}))
+    monkeypatch.setenv("POWERDIVE_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": step_done}))
     planner = FakeProvider(script=script, delay_s=delay_s)
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("powerdive.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
@@ -109,12 +109,11 @@ def run(monkeypatch, *args, **kw):
 def lag(monkeypatch, seconds=0.0):
     """The report lag only hides timing races here; these tests are about
     which report counts, so they set it to 0."""
-    monkeypatch.setattr("freefall.server.dispatch.FOCUS_REPORT_LAG_S", seconds)
+    monkeypatch.setattr("powerdive.server.dispatch.FOCUS_REPORT_LAG_S", seconds, raising=False)
 
 
 # ------------------------------------------------ F2: a newer report beats the plan
 def test_a_fresh_report_of_delete_beats_focus_planned_in_an_earlier_turn(monkeypatch):
-    lag(monkeypatch)
 
     async def report_delete(ws, c, ran):
         if c["line"] == 'type #3 "Jev"':
@@ -163,9 +162,9 @@ def test_a_lone_modifier_does_not_move_focus(monkeypatch):
 
 
 # ------------------------------------------------ F4: typed text with unknown focus
-def test_tab_then_typing_with_a_space_asks(monkeypatch):
+def test_tab_then_typing_with_an_internal_space_runs(monkeypatch):
     ran, asked = run(monkeypatch, [SEARCH], ['press tab\ntype "Bob Smith"\ndone "x"\n'], focus=FIELD)
-    assert asked == ['type "Bob Smith" (the focused element is unknown)'] and 'type "Bob Smith"' not in ran
+    assert not asked and 'type "Bob Smith"' in ran
 
 
 def test_typing_into_a_known_field_runs(monkeypatch):
@@ -214,7 +213,6 @@ def test_typing_under_shift_alone_runs(monkeypatch):
 
 # ------------------------------------------------ F7: a slow read stays stale
 def test_a_report_read_before_the_last_focus_move_does_not_count(monkeypatch):
-    lag(monkeypatch)
     first = {}
 
     async def slow_read(ws, c, ran):
@@ -237,7 +235,6 @@ def test_a_report_read_before_the_last_focus_move_does_not_count(monkeypatch):
 
 
 def test_a_report_read_after_the_last_focus_move_counts(monkeypatch):
-    lag(monkeypatch)
 
     async def fresh_read(ws, c, ran):
         if c["line"] == "click 120 90":
